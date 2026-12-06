@@ -1,0 +1,341 @@
+import type { ApiCallLogDto } from '../api/client';
+import type { CallLogEntry, CallLogNote } from '../models/CallLog';
+import type { SyncStatus } from '../models/User';
+import type { CallDirection } from '../models/Vendor';
+import {
+  formatDateGroupFromIso,
+  formatDurationLabel,
+  formatTimeLabelFromIso,
+} from '../utils/formatters';
+import { generateUuid } from '../utils/uuid';
+import { getDatabase, runSerializedDbWrite, runWriteTransaction } from './database';
+import { enqueueOutboxEvent } from './outboxRepo';
+
+interface RawCallLogRow {
+  id: string;
+  user_id: string;
+  vendor_id: string;
+  os_call_key: string | null;
+  direction: string;
+  duration_seconds: number;
+  called_at: string;
+  sync_status: string;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface RawNoteRow {
+  id: string;
+  vendor_id: string;
+  call_log_id: string | null;
+  content: string;
+  noted_at: string;
+  sync_status: string;
+  updated_at: string;
+}
+
+export function toBackendDirection(
+  direction: CallDirection
+): 'INCOMING' | 'OUTGOING' | 'MISSED' {
+  if (direction === 'incoming') return 'INCOMING';
+  if (direction === 'missed') return 'MISSED';
+  return 'OUTGOING';
+}
+
+export function fromBackendDirection(
+  direction: string
+): CallDirection {
+  const upper = direction.toUpperCase();
+  if (upper === 'INCOMING') return 'incoming';
+  if (upper === 'MISSED') return 'missed';
+  return 'outgoing';
+}
+
+export interface CreateCallLogLocalInput {
+  userId: string;
+  vendorId: string;
+  direction: CallDirection;
+  durationSeconds?: number;
+  calledAt?: string;
+  osCallKey?: string | null;
+}
+
+export const callLogRepo = {
+  async getActiveCallLogsByVendorMap(): Promise<Record<string, CallLogEntry[]>> {
+    const db = await getDatabase();
+    const logRows = await db.getAllAsync<RawCallLogRow>(
+      `SELECT * FROM call_logs
+       WHERE deleted_at IS NULL
+       ORDER BY called_at DESC`
+    );
+
+    const noteRows = await db.getAllAsync<RawNoteRow>(
+      `SELECT id, vendor_id, call_log_id, content, noted_at, sync_status, updated_at
+       FROM vendor_notes
+       WHERE deleted_at IS NULL
+       ORDER BY noted_at ASC`
+    );
+
+    const notesByLogId = new Map<string, CallLogNote[]>();
+    for (const note of noteRows) {
+      if (!note.call_log_id) {
+        continue;
+      }
+      const list = notesByLogId.get(note.call_log_id) ?? [];
+      list.push({
+        id: note.id,
+        vendorId: note.vendor_id,
+        callLogId: note.call_log_id,
+        text: note.content,
+        timestamp: formatTimeLabelFromIso(note.noted_at),
+        notedAt: note.noted_at,
+        syncStatus: note.sync_status as SyncStatus,
+        updatedAt: note.updated_at,
+      });
+      notesByLogId.set(note.call_log_id, list);
+    }
+
+    const result: Record<string, CallLogEntry[]> = {};
+    for (const row of logRows) {
+      const direction = fromBackendDirection(row.direction);
+      const calledMs = new Date(row.called_at).getTime();
+      const entry: CallLogEntry = {
+        id: row.id,
+        vendorId: row.vendor_id,
+        osCallKey: row.os_call_key,
+        direction,
+        durationSeconds: row.duration_seconds,
+        timeLabel: formatTimeLabelFromIso(row.called_at),
+        durationLabel: formatDurationLabel(row.duration_seconds, direction),
+        dateGroup: formatDateGroupFromIso(row.called_at),
+        calledAt: row.called_at,
+        timestampMs: Number.isNaN(calledMs) ? Date.now() : calledMs,
+        syncStatus: row.sync_status as SyncStatus,
+        notes: notesByLogId.get(row.id) ?? [],
+      };
+
+      const existingList = result[row.vendor_id] ?? [];
+      existingList.push(entry);
+      result[row.vendor_id] = existingList;
+    }
+
+    return result;
+  },
+
+  async createCallLogLocally(
+    input: CreateCallLogLocalInput
+  ): Promise<CallLogEntry | null> {
+    const db = await getDatabase();
+    if (input.osCallKey) {
+      const existingByOsKey = await db.getFirstAsync<{ id: string }>(
+        'SELECT id FROM call_logs WHERE os_call_key = ? LIMIT 1',
+        input.osCallKey
+      );
+      if (existingByOsKey) {
+        return null;
+      }
+    }
+
+    const logId = generateUuid();
+    const now = new Date().toISOString();
+    const calledAt = input.calledAt ?? now;
+    const durationSeconds = Math.max(0, Math.round(input.durationSeconds ?? 0));
+    const backendDirection = toBackendDirection(input.direction);
+
+    await runWriteTransaction(async (txn) => {
+      await txn.runAsync(
+        `INSERT INTO call_logs (
+           id, user_id, vendor_id, os_call_key, direction, duration_seconds,
+           called_at, sync_status, deleted_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, ?, ?)`,
+        logId,
+        input.userId,
+        input.vendorId,
+        input.osCallKey ?? null,
+        backendDirection,
+        durationSeconds,
+        calledAt,
+        now,
+        now
+      );
+
+      await enqueueOutboxEvent(txn, {
+        entityType: 'CALL_LOG',
+        entityId: logId,
+        operation: 'CREATE',
+        payload: {
+          id: logId,
+          clientUpdatedAt: now,
+          payload: {
+            vendorId: input.vendorId,
+            osCallKey: input.osCallKey ?? null,
+            direction: backendDirection,
+            durationSeconds,
+            calledAt,
+          },
+        },
+        createdAt: now,
+      });
+    });
+
+    const calledMs = new Date(calledAt).getTime();
+    return {
+      id: logId,
+      vendorId: input.vendorId,
+      osCallKey: input.osCallKey ?? null,
+      direction: input.direction,
+      durationSeconds,
+      timeLabel: formatTimeLabelFromIso(calledAt),
+      durationLabel: formatDurationLabel(durationSeconds, input.direction),
+      dateGroup: formatDateGroupFromIso(calledAt),
+      calledAt,
+      timestampMs: Number.isNaN(calledMs) ? Date.now() : calledMs,
+      syncStatus: 'PENDING',
+      notes: [],
+    };
+  },
+
+  async softDeleteCallLogLocally(logId: string): Promise<void> {
+    const now = new Date().toISOString();
+
+    await runWriteTransaction(async (txn) => {
+      await txn.runAsync(
+        `UPDATE call_logs
+         SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
+         WHERE id = ? AND deleted_at IS NULL`,
+        now,
+        now,
+        logId
+      );
+
+      await enqueueOutboxEvent(txn, {
+        entityType: 'CALL_LOG',
+        entityId: logId,
+        operation: 'DELETE',
+        payload: {
+          id: logId,
+          clientUpdatedAt: now,
+        },
+        createdAt: now,
+      });
+    });
+  },
+
+  async softDeleteVendorCallLogsLocally(vendorId: string): Promise<void> {
+    const db = await getDatabase();
+    const activeRows = await db.getAllAsync<{ id: string }>(
+      'SELECT id FROM call_logs WHERE vendor_id = ? AND deleted_at IS NULL',
+      vendorId
+    );
+    if (activeRows.length === 0) {
+      return;
+    }
+
+    const now = new Date().toISOString();
+    await runWriteTransaction(async (txn) => {
+      await txn.runAsync(
+        `UPDATE call_logs
+         SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
+         WHERE vendor_id = ? AND deleted_at IS NULL`,
+        now,
+        now,
+        vendorId
+      );
+
+      for (const row of activeRows) {
+        await enqueueOutboxEvent(txn, {
+          entityType: 'CALL_LOG',
+          entityId: row.id,
+          operation: 'DELETE',
+          payload: {
+            id: row.id,
+            clientUpdatedAt: now,
+          },
+          createdAt: now,
+        });
+      }
+    });
+  },
+
+  async clearAllCallLogsLocally(): Promise<void> {
+    const db = await getDatabase();
+    const activeRows = await db.getAllAsync<{ id: string }>(
+      'SELECT id FROM call_logs WHERE deleted_at IS NULL'
+    );
+    const now = new Date().toISOString();
+
+    await runWriteTransaction(async (txn) => {
+      await txn.runAsync(
+        `UPDATE call_logs
+         SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
+         WHERE deleted_at IS NULL`,
+        now,
+        now
+      );
+
+      for (const row of activeRows) {
+        await enqueueOutboxEvent(txn, {
+          entityType: 'CALL_LOG',
+          entityId: row.id,
+          operation: 'DELETE',
+          payload: {
+            id: row.id,
+            clientUpdatedAt: now,
+          },
+          createdAt: now,
+        });
+      }
+    });
+  },
+
+  async upsertCallLogsFromServer(serverLogs: ApiCallLogDto[]): Promise<void> {
+    if (serverLogs.length === 0) {
+      return;
+    }
+
+    await runWriteTransaction(async (txn) => {
+      for (const dto of serverLogs) {
+        await txn.runAsync(
+          `INSERT INTO call_logs (
+             id, user_id, vendor_id, os_call_key, direction, duration_seconds,
+             called_at, sync_status, deleted_at, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             vendor_id = excluded.vendor_id,
+             os_call_key = COALESCE(excluded.os_call_key, call_logs.os_call_key),
+             direction = excluded.direction,
+             duration_seconds = excluded.duration_seconds,
+             called_at = excluded.called_at,
+             sync_status = 'SYNCED',
+             deleted_at = excluded.deleted_at,
+             updated_at = excluded.updated_at
+           WHERE call_logs.sync_status != 'PENDING'`,
+          dto.id,
+          dto.userId,
+          dto.vendorId,
+          dto.osCallKey,
+          dto.direction,
+          dto.durationSeconds,
+          dto.calledAt,
+          dto.deletedAt,
+          dto.createdAt,
+          dto.updatedAt
+        );
+      }
+    });
+  },
+
+  async markCallLogsSynced(ids: string[]): Promise<void> {
+    if (ids.length === 0) {
+      return;
+    }
+    const placeholders = ids.map(() => '?').join(', ');
+    await runSerializedDbWrite(async (db) => {
+      await db.runAsync(
+        `UPDATE call_logs SET sync_status = 'SYNCED' WHERE id IN (${placeholders})`,
+        ...ids
+      );
+    });
+  },
+};

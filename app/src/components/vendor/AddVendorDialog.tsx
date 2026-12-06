@@ -1,0 +1,238 @@
+import { MaterialIcons } from '@expo/vector-icons';
+import { zodResolver } from '@hookform/resolvers/zod';
+import React, { useEffect } from 'react';
+import { Controller, useForm } from 'react-hook-form';
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { z } from 'zod';
+
+import type { CreateVendorInput } from '../../models/Vendor';
+import { theme } from '../../theme/theme';
+import { AppButton } from '../ui/AppButton';
+import { AppInput } from '../ui/AppInput';
+
+const vendorFormSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Enter vendor name (at least 2 characters)'),
+  phone: z
+    .string()
+    .trim()
+    .refine(
+      (val) => val.replace(/\D/g, '').length >= 10,
+      'Enter a valid 10+ digit phone number'
+    ),
+  memoryTag: z.string().trim().optional(),
+});
+
+type VendorFormValues = z.infer<typeof vendorFormSchema>;
+
+export interface AddVendorDialogProps {
+  visible: boolean;
+  mode?: 'create' | 'edit';
+  initialValues?: {
+    name: string;
+    phone: string;
+    memoryTag?: string;
+  };
+  onClose: () => void;
+  onSave: (input: CreateVendorInput) => Promise<void>;
+}
+
+export const AddVendorDialog: React.FC<AddVendorDialogProps> = React.memo(
+  ({ visible, mode = 'create', initialValues, onClose, onSave }) => {
+    const isEdit = mode === 'edit';
+
+    const {
+      control,
+      handleSubmit,
+      reset,
+      formState: { errors, isSubmitting },
+    } = useForm<VendorFormValues>({
+      resolver: zodResolver(vendorFormSchema),
+      defaultValues: {
+        name: initialValues?.name ?? '',
+        phone: initialValues?.phone ?? '',
+        memoryTag: initialValues?.memoryTag ?? '',
+      },
+    });
+
+    useEffect(() => {
+      if (visible) {
+        reset({
+          name: initialValues?.name ?? '',
+          phone: initialValues?.phone ?? '',
+          memoryTag: initialValues?.memoryTag ?? '',
+        });
+      } else {
+        reset({ name: '', phone: '', memoryTag: '' });
+      }
+    }, [initialValues?.memoryTag, initialValues?.name, initialValues?.phone, reset, visible]);
+
+    const onSubmit = async (values: VendorFormValues): Promise<void> => {
+      await onSave({
+        name: values.name,
+        phone: values.phone,
+        memoryTag: values.memoryTag,
+      });
+    };
+
+    return (
+      <Modal
+        animationType="fade"
+        transparent
+        visible={visible}
+        onRequestClose={onClose}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.backdrop}
+        >
+          <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+
+          <View style={styles.card}>
+            <View style={styles.header}>
+              <Text style={styles.title}>
+                {isEdit ? 'Edit Vendor' : 'Add New Vendor'}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close dialog"
+                onPress={onClose}
+                style={({ pressed }) => [styles.closeBtn, pressed && styles.closeBtnPressed]}
+              >
+                <MaterialIcons name="close" size={20} color={theme.colors.textSecondary} />
+              </Pressable>
+            </View>
+
+            <View style={styles.form}>
+              <Controller
+                control={control}
+                name="name"
+                render={({ field: { onChange, onBlur, value } }) => (
+                  <AppInput
+                    label="Vendor Name"
+                    required
+                    placeholder="e.g., Goel CNC Works"
+                    value={value}
+                    onChangeText={onChange}
+                    onBlur={onBlur}
+                    errorText={errors.name?.message}
+                    autoCapitalize="words"
+                  />
+                )}
+              />
+
+              <Controller
+                control={control}
+                name="phone"
+                render={({ field: { onChange, onBlur, value } }) => (
+                  <AppInput
+                    label="Phone Number"
+                    required
+                    placeholder="+91 98765 43210"
+                    value={value}
+                    onChangeText={onChange}
+                    onBlur={onBlur}
+                    errorText={errors.phone?.message}
+                    keyboardType="phone-pad"
+                  />
+                )}
+              />
+
+              <Controller
+                control={control}
+                name="memoryTag"
+                render={({ field: { onChange, onBlur, value } }) => (
+                  <AppInput
+                    label="Memory Tag (Private to you)"
+                    helperText="Add a custom name so you never confuse similar vendors."
+                    placeholder="e.g., Noida - cnc"
+                    value={value ?? ''}
+                    onChangeText={onChange}
+                    onBlur={onBlur}
+                  />
+                )}
+              />
+
+              <View style={styles.actions}>
+                <AppButton
+                  label="Cancel"
+                  variant="ghost"
+                  onPress={onClose}
+                  height={44}
+                />
+                <AppButton
+                  label={isEdit ? 'Update Vendor' : 'Save Vendor'}
+                  variant="primary"
+                  loading={isSubmitting}
+                  onPress={handleSubmit(onSubmit)}
+                  height={44}
+                />
+              </View>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+    );
+  }
+);
+
+AddVendorDialog.displayName = 'AddVendorDialog';
+
+const styles = StyleSheet.create({
+  backdrop: {
+    flex: 1,
+    backgroundColor: theme.colors.dialogScrim,
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+  },
+  card: {
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+    backgroundColor: theme.colors.surfaceCard,
+    borderRadius: theme.radii.lg,
+    padding: theme.spacing.spaceLg,
+    ...theme.shadows.level3,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  title: {
+    ...theme.typography.headlineSm,
+    fontWeight: '700',
+    color: theme.colors.textPrimary,
+  },
+  closeBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: theme.radii.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  closeBtnPressed: {
+    backgroundColor: theme.colors.surfaceSubtle,
+  },
+  form: {
+    marginTop: 20,
+    gap: theme.spacing.spaceMd,
+  },
+  actions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: theme.spacing.gutterSm,
+    marginTop: theme.spacing.spaceSm,
+  },
+});

@@ -1,0 +1,128 @@
+import { create } from 'zustand';
+
+import { ApiError } from '../api/client';
+import { clearAllDatabaseTables } from '../db/database';
+import type { UpdateUserProfileInput, User } from '../models/User';
+import { CallerIdBridge } from '../native/CallerIdBridge';
+import { authRepository } from '../repositories/AuthRepository';
+import { SyncManager } from '../sync/SyncManager';
+
+const EMPTY_USER: User = {
+  id: '',
+  fullName: '',
+  email: '',
+  companyName: '',
+  industryTag: '',
+  phone: '',
+  services: [],
+};
+
+interface AuthState {
+  hasAcceptedConsent: boolean;
+  isAuthenticated: boolean;
+  isHydratingSession: boolean;
+  isLoadingAuth: boolean;
+  idToken: string | null;
+  user: User;
+  acceptConsent: () => void;
+  hydrateSession: () => Promise<boolean>;
+  setSyncedUser: (user: User) => void;
+  loginWithGoogle: () => Promise<'success' | 'cancelled'>;
+  logout: () => Promise<void>;
+  updateProfile: (input: UpdateUserProfileInput) => Promise<User>;
+}
+
+export const useAuthStore = create<AuthState>((set, get) => ({
+  hasAcceptedConsent: false,
+  isAuthenticated: false,
+  isHydratingSession: true,
+  isLoadingAuth: false,
+  idToken: null,
+  user: EMPTY_USER,
+
+  acceptConsent: () => {
+    set({ hasAcceptedConsent: true });
+  },
+
+  hydrateSession: async () => {
+    set({ isHydratingSession: true });
+    try {
+      const session = await authRepository.restoreSession();
+      if (!session) {
+        set({
+          isAuthenticated: false,
+          isHydratingSession: false,
+          idToken: null,
+        });
+        return false;
+      }
+
+      set({
+        user: session.user,
+        idToken: session.token,
+        hasAcceptedConsent: true,
+        isAuthenticated: true,
+        isHydratingSession: false,
+      });
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        await authRepository.signOut();
+        await clearAllDatabaseTables();
+        await CallerIdBridge.clearDirectory();
+      }
+      set({
+        isAuthenticated: false,
+        isHydratingSession: false,
+        idToken: null,
+      });
+      return false;
+    }
+  },
+
+  setSyncedUser: (user) => {
+    set({ user });
+  },
+
+  loginWithGoogle: async () => {
+    set({ isLoadingAuth: true });
+    try {
+      const outcome = await authRepository.signInWithGoogle();
+      if (outcome.status === 'cancelled') {
+        set({ isLoadingAuth: false });
+        return 'cancelled';
+      }
+
+      set({
+        user: outcome.user,
+        idToken: outcome.token,
+        hasAcceptedConsent: true,
+        isAuthenticated: true,
+        isLoadingAuth: false,
+      });
+      return 'success';
+    } catch (error) {
+      set({ isLoadingAuth: false });
+      throw error;
+    }
+  },
+
+  logout: async () => {
+    SyncManager.stopListeners();
+    await authRepository.signOut();
+    await clearAllDatabaseTables();
+    await CallerIdBridge.clearDirectory();
+    set({
+      isAuthenticated: false,
+      idToken: null,
+      user: EMPTY_USER,
+    });
+  },
+
+  updateProfile: async (input) => {
+    const updatedUser = await authRepository.updateUserProfile(get().user, input);
+    set({ user: updatedUser });
+    void SyncManager.flushOutbox();
+    return updatedUser;
+  },
+}));

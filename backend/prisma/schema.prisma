@@ -1,0 +1,98 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum CallDirection {
+  INCOMING
+  OUTGOING
+  MISSED
+}
+
+model User {
+  id                    String       @id @default(uuid()) @db.Uuid
+  googleSub             String       @unique
+  email                 String       @unique
+  name                  String
+  avatarUrl             String?
+  companyName           String?
+  phone                 String?
+  gstin                 String?
+  services              String[]     @default([])
+  callLogsClearedBefore DateTime?
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
+
+  vendors  Vendor[]
+  callLogs CallLog[]
+  notes    VendorNote[]
+}
+
+model Vendor {
+  id          String    @id @db.Uuid
+  userId      String    @db.Uuid
+  name        String
+  companyName String?
+  memoryTag   String?
+  category    String?
+  phoneRaw    String
+  phoneE164   String
+  phoneInt64  BigInt
+  gstin       String?
+  deletedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  user     User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  callLogs CallLog[]
+  notes    VendorNote[]
+
+  @@index([userId, updatedAt, id])
+  @@index([userId, phoneInt64])
+}
+
+model CallLog {
+  id              String        @id @db.Uuid
+  userId          String        @db.Uuid
+  vendorId        String        @db.Uuid
+  osCallKey       String?
+  direction       CallDirection
+  durationSeconds Int           @default(0)
+  calledAt        DateTime
+  deletedAt       DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vendor Vendor       @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  notes  VendorNote[]
+
+  @@unique([userId, osCallKey])
+  @@index([userId, calledAt(sort: Desc), id])
+  @@index([vendorId, calledAt(sort: Desc), id])
+  @@index([userId, updatedAt, id])
+}
+
+model VendorNote {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  vendorId  String    @db.Uuid
+  callLogId String?   @db.Uuid
+  content   String
+  notedAt   DateTime
+  deletedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vendor  Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  callLog CallLog? @relation(fields: [callLogId], references: [id], onDelete: SetNull)
+
+  @@index([userId, updatedAt, id])
+  @@index([callLogId, notedAt])
+  @@index([vendorId, notedAt])
+}

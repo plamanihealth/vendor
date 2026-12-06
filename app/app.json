@@ -1,0 +1,62 @@
+{
+  "expo": {
+    "name": "Plamani",
+    "slug": "plamani",
+    "scheme": "plamani",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "bundleIdentifier": "com.plamani.app",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSContactsUsageDescription": "Plamani uses your contacts to identify incoming B2B vendor calls and sync your vendor directory."
+      }
+    },
+    "android": {
+      "package": "com.plamani.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/adaptive-icon.png"
+      },
+      "permissions": [
+        "android.permission.CALL_PHONE",
+        "android.permission.READ_CONTACTS",
+        "android.permission.READ_PHONE_STATE",
+        "android.permission.READ_CALL_LOG"
+      ],
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/logo/favicon-48x48.png"
+    },
+    "plugins": [
+      "expo-image",
+      [
+        "@react-native-google-signin/google-signin",
+        {
+          "iosUrlScheme": "com.googleusercontent.apps.186307231629-0a1u546nrkcmmr44qsp2bs658sl8in2d"
+        }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "Allow Plamani to access your contacts to identify vendor calls and manage your B2B directory."
+        }
+      ],
+      "expo-sqlite",
+      "expo-secure-store",
+      "./plugins/withNativeCallerId.ts",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 140,
+          "resizeMode": "contain",
+          "backgroundColor": "#011646"
+        }
+      ]
+    ]
+  }
+}

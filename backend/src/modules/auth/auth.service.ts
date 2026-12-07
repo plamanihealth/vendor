@@ -2,18 +2,18 @@ import { OAuth2Client } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
 
 import { NotFoundError, UnauthorizedError } from '../../common/errors/AppError';
-import { env } from '../../config/env';
+import { config } from '../../config/env';
 import { type SerializedUser, serializeUser } from '../../utils/serializer.util';
 import { authRepository } from './auth.repository';
 import type { UpdateProfileBody } from './auth.schema';
 
-const oauthClient = new OAuth2Client(env.GOOGLE_WEB_CLIENT_ID);
+const oauthClient = new OAuth2Client(config.googleWebClientId);
 
 function getAllowedGoogleAudiences(): string[] {
   return [
-    env.GOOGLE_WEB_CLIENT_ID,
-    env.GOOGLE_ANDROID_CLIENT_ID,
-    env.GOOGLE_IOS_CLIENT_ID,
+    config.googleWebClientId,
+    config.googleAndroidClientId,
+    config.googleIosClientId,
   ].filter((value): value is string => Boolean(value && value.trim().length > 0));
 }
 
@@ -48,8 +48,8 @@ export class AuthService {
       avatarUrl: payload.picture,
     });
 
-    const expiresIn = env.JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'];
-    const token = jwt.sign({ userId: user.id }, env.JWT_SECRET, { expiresIn });
+    const expiresIn = config.jwtExpiresIn as jwt.SignOptions['expiresIn'];
+    const token = jwt.sign({ userId: user.id }, config.jwtSecret, { expiresIn });
 
     return {
       token,

@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 
-import { env } from '../../config/env';
+import { config } from '../../config/env';
 import { UnauthorizedError } from '../errors/AppError';
 
 declare global {
@@ -40,7 +40,7 @@ export function authMiddleware(
   }
 
   try {
-    const decoded: unknown = jwt.verify(token, env.JWT_SECRET);
+    const decoded: unknown = jwt.verify(token, config.jwtSecret);
     const parsed = jwtPayloadSchema.safeParse(decoded);
     if (!parsed.success) {
       next(new UnauthorizedError('Invalid token payload'));

@@ -1,23 +1,33 @@
 import * as SecureStore from 'expo-secure-store';
-import { Platform } from 'react-native';
+
+import { appConfig } from '../config/env';
+import { logger } from '../utils/logger';
 
 const AUTH_TOKEN_KEY = 'plamani_auth_jwt';
+const DEFAULT_REQUEST_TIMEOUT_MS = 25_000;
+const RETRY_DELAY_MS = 350;
 
-const PRODUCTION_API_BASE_URL = 'https://vendor-api.plamani.com/api/v1';
+function isAbortError(error: unknown): boolean {
+  if (error instanceof Error && error.name === 'AbortError') {
+    return true;
+  }
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name?: unknown }).name === 'AbortError'
+  );
+}
 
-const DEV_API_BASE_URL =
-  Platform.OS === 'android'
-    ? 'http://10.0.2.2:4000/api/v1'
-    : 'http://localhost:4000/api/v1';
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
-const configuredApiUrl = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, '');
+const normalizedOrigin = appConfig.apiUrl
+  .replace(/\/+$/, '')
+  .replace(/\/api\/v1$/, '');
 
-export const API_BASE_URL =
-  configuredApiUrl && configuredApiUrl.length > 0
-    ? configuredApiUrl
-    : __DEV__
-      ? DEV_API_BASE_URL
-      : PRODUCTION_API_BASE_URL;
+export const API_BASE_URL = `${normalizedOrigin}/api/v1`;
 
 export class ApiError extends Error {
   public readonly status: number;
@@ -136,9 +146,17 @@ export async function apiRequest<T>(
     method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
     body?: unknown;
     requiresAuth?: boolean;
+    timeoutMs?: number;
+    retryOnNetworkError?: boolean;
   } = {}
 ): Promise<T> {
-  const { method = 'GET', body, requiresAuth = true } = options;
+  const {
+    method = 'GET',
+    body,
+    requiresAuth = true,
+    timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    retryOnNetworkError = method === 'GET' || path === '/auth/google',
+  } = options;
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
@@ -155,11 +173,59 @@ export async function apiRequest<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method,
-    headers,
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  });
+  const maxAttempts = retryOnNetworkError ? 2 : 1;
+  let response: Response | undefined;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timerId = setTimeout(() => {
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      response = await fetch(`${API_BASE_URL}${path}`, {
+        method,
+        headers,
+        signal: controller.signal,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      break;
+    } catch (error: unknown) {
+      const aborted = isAbortError(error);
+      logger.error(
+        `[ApiClient] ${method} ${path} attempt ${attempt}/${maxAttempts} failed`,
+        error
+      );
+
+      if (attempt < maxAttempts) {
+        await delay(RETRY_DELAY_MS);
+        continue;
+      }
+
+      if (aborted) {
+        throw new ApiError(
+          408,
+          'REQUEST_TIMEOUT',
+          'Request timed out. Please check your internet connection.'
+        );
+      }
+      throw new ApiError(
+        0,
+        'NETWORK_ERROR',
+        'Unable to reach server. Please check your internet connection.'
+      );
+    } finally {
+      clearTimeout(timerId);
+    }
+  }
+
+  if (!response) {
+    throw new ApiError(
+      0,
+      'NETWORK_ERROR',
+      'Unable to reach server. Please check your internet connection.'
+    );
+  }
 
   if (response.status === 204) {
     return undefined as T;

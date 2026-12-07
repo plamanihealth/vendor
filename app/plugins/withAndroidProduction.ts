@@ -1,0 +1,287 @@
+/// <reference types="node" />
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  AndroidConfig,
+  type ConfigPlugin,
+  withAndroidManifest,
+  withDangerousMod,
+  withMainApplication,
+} from 'expo/config-plugins';
+
+export interface AndroidProductionPluginProps {
+  usesCleartextTraffic?: boolean;
+}
+
+const PROGUARD_MARKER_START = '# >>> Plamani release keep rules';
+const PROGUARD_RULES_BLOCK = `${PROGUARD_MARKER_START}
+-keep class com.plamani.app.callerid.** { *; }
+-keep class com.plamani.app.dev.callerid.** { *; }
+-keep class com.plamani.app.network.** { *; }
+-keep class com.plamani.app.dev.network.** { *; }
+-keep class expo.modules.sqlite.** { *; }
+-keep class com.reactnativegooglesignin.** { *; }
+-keep class com.google.android.gms.auth.api.signin.** { *; }
+-keep class com.facebook.react.bridge.** { *; }
+# <<< Plamani release keep rules`;
+
+function buildResilientNetworkKt(packageName: string): string {
+  return `package ${packageName}.network
+
+import com.facebook.react.modules.network.OkHttpClientFactory
+import com.facebook.react.modules.network.OkHttpClientProvider
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URL
+import java.net.UnknownHostException
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.HttpsURLConnection
+
+/**
+ * Custom OkHttpClientFactory that avoids infinite connect stalls in React Native's default
+ * OkHttpClientProvider and prioritizes TCP-reachable IPs when an ISP drops one CDN anycast IP.
+ */
+class ResilientOkHttpClientFactory : OkHttpClientFactory {
+    override fun createNewNetworkModuleClient(): OkHttpClient {
+        return OkHttpClientProvider.createClientBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .dns(ResilientDns())
+            .build()
+    }
+}
+
+private class ResilientDns : Dns {
+    private data class CachedEntry(
+        val addresses: List<InetAddress>,
+        val expiresAtMs: Long,
+    )
+
+    private val cache = ConcurrentHashMap<String, CachedEntry>()
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val now = System.currentTimeMillis()
+        val cached = cache[hostname]
+        if (cached != null && cached.expiresAtMs > now && cached.addresses.isNotEmpty()) {
+            return cached.addresses
+        }
+
+        val resolved = resolveWithDohFallback(hostname)
+        if (resolved.size <= 1) {
+            return resolved
+        }
+
+        val (sorted, anyReachable) = rankReachableFirst(resolved)
+        if (anyReachable) {
+            cache[hostname] = CachedEntry(sorted, now + CACHE_TTL_MS)
+        } else {
+            cache.remove(hostname)
+        }
+        return sorted
+    }
+
+    private fun resolveWithDohFallback(hostname: String): List<InetAddress> {
+        val systemResults = try {
+            Dns.SYSTEM.lookup(hostname)
+        } catch (_: UnknownHostException) {
+            emptyList()
+        }
+
+        if (systemResults.isNotEmpty()) {
+            return systemResults
+        }
+
+        val dohResults = lookupViaCloudflareDoh(hostname)
+        if (dohResults.isNotEmpty()) {
+            return dohResults
+        }
+
+        throw UnknownHostException("Unable to resolve host: $hostname")
+    }
+
+    private fun lookupViaCloudflareDoh(hostname: String): List<InetAddress> {
+        var conn: HttpsURLConnection? = null
+        return try {
+            val url = URL("https://1.1.1.1/dns-query?name=$hostname&type=A")
+            conn = (url.openConnection() as HttpsURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                setRequestProperty("Accept", "application/dns-json")
+            }
+            if (conn.responseCode !in 200..299) {
+                return emptyList()
+            }
+            val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+            val json = JSONObject(body)
+            val answers = json.optJSONArray("Answer") ?: return emptyList()
+            val out = ArrayList<InetAddress>(answers.length())
+            for (i in 0 until answers.length()) {
+                val item = answers.optJSONObject(i) ?: continue
+                if (item.optInt("type") == 1) {
+                    val ip = item.optString("data").trim()
+                    if (ip.isNotEmpty()) {
+                        runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { out.add(it) }
+                    }
+                }
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun rankReachableFirst(addresses: List<InetAddress>): Pair<List<InetAddress>, Boolean> {
+        val pool = Executors.newFixedThreadPool(addresses.size.coerceAtMost(4))
+        return try {
+            val futures = addresses.mapIndexed { index, address ->
+                index to pool.submit(Callable {
+                    val startNs = System.nanoTime()
+                    val ok = probeTcp443(address)
+                    val latencyNs = if (ok) System.nanoTime() - startNs else Long.MAX_VALUE
+                    Triple(address, ok, latencyNs)
+                })
+            }
+
+            val probed = futures.map { (idx, future) ->
+                try {
+                    idx to future.get(PROBE_TIMEOUT_MS + 300L, TimeUnit.MILLISECONDS)
+                } catch (_: Exception) {
+                    idx to Triple(addresses[idx], false, Long.MAX_VALUE)
+                }
+            }
+
+            val anyReachable = probed.any { it.second.second }
+            val sorted = probed
+                .sortedWith(
+                    compareByDescending<Pair<Int, Triple<InetAddress, Boolean, Long>>> {
+                        it.second.second
+                    }.thenBy { it.second.third }.thenBy { it.first }
+                )
+                .map { it.second.first }
+            sorted to anyReachable
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    private fun probeTcp443(address: InetAddress): Boolean {
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(address, 443), PROBE_TIMEOUT_MS)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    companion object {
+        private const val PROBE_TIMEOUT_MS = 1500
+        private const val CACHE_TTL_MS = 60 * 1000L
+    }
+}
+`;
+}
+
+export const withAndroidProduction: ConfigPlugin<AndroidProductionPluginProps | void> = (
+  config,
+  props
+) => {
+  const usesCleartextTraffic = props?.usesCleartextTraffic ?? false;
+
+  config = withAndroidManifest(config, (mod) => {
+    const mainApp = AndroidConfig.Manifest.getMainApplicationOrThrow(mod.modResults);
+    mainApp.$['android:usesCleartextTraffic'] = usesCleartextTraffic ? 'true' : 'false';
+    return mod;
+  });
+
+  config = withMainApplication(config, (mod) => {
+    const packageName = mod.android?.package ?? 'com.plamani.app';
+    let contents = mod.modResults.contents;
+
+    const providerImport = 'import com.facebook.react.modules.network.OkHttpClientProvider';
+    const factoryImport = `import ${packageName}.network.ResilientOkHttpClientFactory`;
+
+    if (!contents.includes(providerImport)) {
+      contents = contents.replace(
+        'import com.facebook.react.ReactApplication',
+        `import com.facebook.react.ReactApplication\n${providerImport}`
+      );
+    }
+    if (!contents.includes(factoryImport)) {
+      contents = contents.replace(
+        'import com.facebook.react.ReactApplication',
+        `import com.facebook.react.ReactApplication\n${factoryImport}`
+      );
+    }
+    if (!contents.includes('ResilientOkHttpClientFactory()')) {
+      contents = contents.replace(
+        'loadReactNative(this)',
+        'OkHttpClientProvider.setOkHttpClientFactory(ResilientOkHttpClientFactory())\n    loadReactNative(this)'
+      );
+    }
+
+    mod.modResults.contents = contents;
+    return mod;
+  });
+
+  config = withDangerousMod(config, [
+    'android',
+    async (mod) => {
+      const packageName = mod.android?.package ?? 'com.plamani.app';
+      const packagePath = packageName.replace(/\./g, path.sep);
+
+      const networkDir = path.join(
+        mod.modRequest.platformProjectRoot,
+        'app',
+        'src',
+        'main',
+        'java',
+        packagePath,
+        'network'
+      );
+      fs.mkdirSync(networkDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(networkDir, 'ResilientOkHttpClientFactory.kt'),
+        buildResilientNetworkKt(packageName),
+        'utf8'
+      );
+
+      const proguardPath = path.join(
+        mod.modRequest.platformProjectRoot,
+        'app',
+        'proguard-rules.pro'
+      );
+
+      if (fs.existsSync(proguardPath)) {
+        const existing = fs.readFileSync(proguardPath, 'utf8');
+        if (!existing.includes(PROGUARD_MARKER_START)) {
+          fs.writeFileSync(
+            proguardPath,
+            `${existing.trimEnd()}\n\n${PROGUARD_RULES_BLOCK}\n`,
+            'utf8'
+          );
+        }
+      }
+
+      return mod;
+    },
+  ]);
+
+  return config;
+};
+
+export default withAndroidProduction;

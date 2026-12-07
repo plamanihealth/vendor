@@ -22,6 +22,7 @@ WORKDIR /app
 
 RUN apk add --no-cache openssl
 
+ENV APP_PROFILE=prod
 ENV NODE_ENV=production
 ENV PORT=4000
 

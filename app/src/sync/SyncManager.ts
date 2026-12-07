@@ -29,10 +29,15 @@ import { mapApiUserToUser, profileRepo } from '../db/profileRepo';
 import { vendorRepo } from '../db/vendorRepo';
 import type { User } from '../models/User';
 import { CallerIdBridge } from '../native/CallerIdBridge';
+import { logger } from '../utils/logger';
 
 const META_VENDOR_LAST_PULLED_AT = 'vendors_last_pulled_at';
 const META_CALL_LOG_LAST_PULLED_AT = 'call_logs_last_pulled_at';
 const META_NOTE_LAST_PULLED_AT = 'notes_last_pulled_at';
+
+const MAX_REFLUSH_ROUNDS = 3;
+const RECONNECT_RETRY_DELAY_MS = 2500;
+const MAX_PERMANENT_ERROR_RETRIES = 2;
 
 export interface SyncListenerCallbacks {
   onProfileSynced?: (user: User) => void;
@@ -40,6 +45,10 @@ export interface SyncListenerCallbacks {
   onPendingCountChanged?: (count: number) => void;
   onSyncStateChanged?: (isSyncing: boolean) => void;
   onUnauthorized?: () => Promise<void> | void;
+}
+
+export interface FlushOutboxOptions {
+  bypassReachabilityCheck?: boolean;
 }
 
 interface StoredMutationEnvelope<TPayload> {
@@ -67,14 +76,82 @@ function buildSyncMutation<TPayload>(
   };
 }
 
+function isSplittableClientError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 401 &&
+    error.status !== 408 &&
+    error.status !== 429
+  );
+}
+
+function isUnrecoverableSingleItemError(
+  error: unknown,
+  row: SyncOutboxRow
+): boolean {
+  if (!(error instanceof ApiError)) {
+    return false;
+  }
+  if (error.status === 404) {
+    return true;
+  }
+  if (
+    (error.status === 400 || error.status === 422) &&
+    row.retryCount >= MAX_PERMANENT_ERROR_RETRIES
+  ) {
+    return true;
+  }
+  return false;
+}
+
 class SyncManagerImpl {
   private activeIngestPromise: Promise<number> | null = null;
   private activeFlushPromise: Promise<boolean> | null = null;
   private flushPendingAgain = false;
+  private pendingBypassReachability = false;
   private activePullPromise: Promise<boolean> | null = null;
+  private activeSyncDepth = 0;
+  private reconnectRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private netInfoUnsubscribe: NetInfoSubscription | null = null;
   private appStateSubscription: NativeEventSubscription | null = null;
   private callbacks: SyncListenerCallbacks = {};
+
+  private beginSyncUiState(): void {
+    this.activeSyncDepth += 1;
+    if (this.activeSyncDepth === 1) {
+      this.callbacks.onSyncStateChanged?.(true);
+    }
+  }
+
+  private endSyncUiState(): void {
+    this.activeSyncDepth = Math.max(0, this.activeSyncDepth - 1);
+    if (this.activeSyncDepth === 0) {
+      this.callbacks.onSyncStateChanged?.(false);
+    }
+  }
+
+  private clearReconnectRetryTimer(): void {
+    if (this.reconnectRetryTimer) {
+      clearTimeout(this.reconnectRetryTimer);
+      this.reconnectRetryTimer = null;
+    }
+  }
+
+  private scheduleReconnectRetry(): void {
+    if (this.reconnectRetryTimer) {
+      return;
+    }
+    this.reconnectRetryTimer = setTimeout(() => {
+      this.reconnectRetryTimer = null;
+      void this.flushOutbox({ bypassReachabilityCheck: true }).then((ok) => {
+        if (ok) {
+          void this.callbacks.onDataSynced?.();
+        }
+      });
+    }, RECONNECT_RETRY_DELAY_MS);
+  }
 
   private async notifyPendingCount(): Promise<void> {
     if (!this.callbacks.onPendingCountChanged) {
@@ -86,9 +163,8 @@ class SyncManagerImpl {
 
   private async handleApiError(error: unknown): Promise<boolean> {
     if (error instanceof ApiError) {
-      console.error(
-        `[SyncManager] Backend API error [${error.status}] (${error.code}):`,
-        error.message
+      logger.error(
+        `[SyncManager] Backend API error [${error.status}] (${error.code}): ${error.message}`
       );
       if (error.status === 401) {
         if (this.callbacks.onUnauthorized) {
@@ -97,7 +173,7 @@ class SyncManagerImpl {
         return true;
       }
     } else {
-      console.error('[SyncManager] Non-API sync error:', error);
+      logger.error('[SyncManager] Non-API sync error', error);
     }
     return false;
   }
@@ -106,9 +182,9 @@ class SyncManagerImpl {
     return getPendingOutboxCount();
   }
 
-  async syncNow(): Promise<boolean> {
+  async syncNow(options: FlushOutboxOptions = {}): Promise<boolean> {
     await this.ingestNativeCompletedCalls();
-    return this.flushOutbox();
+    return this.flushOutbox(options);
   }
 
   async ingestNativeCompletedCalls(): Promise<number> {
@@ -160,28 +236,42 @@ class SyncManagerImpl {
     }
   }
 
-  async flushOutbox(): Promise<boolean> {
+  async flushOutbox(options: FlushOutboxOptions = {}): Promise<boolean> {
+    if (options.bypassReachabilityCheck) {
+      this.pendingBypassReachability = true;
+    }
+
     if (this.activeFlushPromise) {
       this.flushPendingAgain = true;
       return this.activeFlushPromise;
     }
 
-    let lastResult = true;
-    do {
-      this.flushPendingAgain = false;
-      const task = this.executeFlushOutbox();
-      this.activeFlushPromise = task;
-      try {
-        lastResult = await task;
-      } finally {
-        this.activeFlushPromise = null;
-      }
-    } while (this.flushPendingAgain && lastResult);
+    const runLoop = async (): Promise<boolean> => {
+      let lastResult = true;
+      let rounds = 0;
 
-    return lastResult;
+      do {
+        this.flushPendingAgain = false;
+        const bypassReachabilityCheck = this.pendingBypassReachability;
+        this.pendingBypassReachability = false;
+        rounds += 1;
+
+        lastResult = await this.executeFlushOutbox(bypassReachabilityCheck);
+      } while (this.flushPendingAgain && rounds < MAX_REFLUSH_ROUNDS);
+
+      return lastResult;
+    };
+
+    const task = runLoop();
+    this.activeFlushPromise = task;
+    try {
+      return await task;
+    } finally {
+      this.activeFlushPromise = null;
+    }
   }
 
-  private async executeFlushOutbox(): Promise<boolean> {
+  private async executeFlushOutbox(bypassReachabilityCheck: boolean): Promise<boolean> {
     const token = await getAuthToken();
     if (!token) {
       await this.notifyPendingCount();
@@ -189,16 +279,20 @@ class SyncManagerImpl {
     }
 
     const netState = await NetInfo.fetch();
-    if (netState.isConnected === false) {
+    if (
+      netState.isConnected === false ||
+      (!bypassReachabilityCheck && netState.isInternetReachable === false)
+    ) {
       await this.notifyPendingCount();
       return false;
     }
 
-    this.callbacks.onSyncStateChanged?.(true);
+    this.beginSyncUiState();
 
     try {
       const items = await getPendingOutboxItems();
       if (items.length === 0) {
+        this.clearReconnectRetryTimer();
         await this.notifyPendingCount();
         return true;
       }
@@ -208,31 +302,8 @@ class SyncManagerImpl {
         const current = items[idx];
 
         if (current.entityType === 'PROFILE') {
-          try {
-            const payload = parseJsonPayload<{
-              name?: string;
-              companyName?: string | null;
-              phone?: string | null;
-              gstin?: string | null;
-              services?: string[];
-            }>(current.payloadJson);
-
-            const response = await patchMe({
-              name: payload.name,
-              companyName: payload.companyName,
-              phone: payload.phone,
-              gstin: payload.gstin,
-              services: payload.services,
-            });
-            const syncedUser = mapApiUserToUser(response.user);
-            await profileRepo.upsertSyncedProfile(syncedUser);
-            await deleteOutboxItems([current.id]);
-            this.callbacks.onProfileSynced?.(syncedUser);
-          } catch (error) {
-            const message =
-              error instanceof Error ? error.message : 'Failed to sync profile';
-            await recordOutboxError(current.id, message);
-            await this.handleApiError(error);
+          const ok = await this.flushProfileRow(current);
+          if (!ok) {
             return false;
           }
           idx += 1;
@@ -249,32 +320,163 @@ class SyncManagerImpl {
           batch.push(items[idx + batch.length]);
         }
 
-        try {
-          if (current.entityType === 'VENDOR') {
-            await this.flushVendorBatch(batch);
-          } else if (current.entityType === 'CALL_LOG') {
-            await this.flushCallLogBatch(batch);
-          } else if (current.entityType === 'NOTE') {
-            await this.flushNoteBatch(batch);
-          }
-          await deleteOutboxItems(batch.map((item) => item.id));
-        } catch (error) {
-          const message =
-            error instanceof Error ? error.message : 'Sync batch failed';
-          for (const row of batch) {
-            await recordOutboxError(row.id, message);
-          }
-          await this.handleApiError(error);
+        const batchOk = await this.flushBatchWithFallback(current.entityType, batch);
+        if (!batchOk) {
           return false;
         }
 
         idx += batch.length;
       }
 
-      await this.notifyPendingCount();
+      this.clearReconnectRetryTimer();
       return true;
     } finally {
-      this.callbacks.onSyncStateChanged?.(false);
+      await this.notifyPendingCount();
+      this.endSyncUiState();
+    }
+  }
+
+  private async flushProfileRow(row: SyncOutboxRow): Promise<boolean> {
+    try {
+      const payload = parseJsonPayload<{
+        name?: string;
+        companyName?: string | null;
+        phone?: string | null;
+        gstin?: string | null;
+        services?: string[];
+      }>(row.payloadJson);
+
+      const response = await patchMe({
+        name: payload.name,
+        companyName: payload.companyName,
+        phone: payload.phone,
+        gstin: payload.gstin,
+        services: payload.services,
+      });
+      const syncedUser = mapApiUserToUser(response.user);
+      await profileRepo.upsertSyncedProfile(syncedUser);
+      await deleteOutboxItems([row.id]);
+      this.callbacks.onProfileSynced?.(syncedUser);
+      return true;
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Failed to sync profile';
+      await recordOutboxError(row.id, message);
+      await this.handleApiError(error);
+      if (isUnrecoverableSingleItemError(error, row)) {
+        logger.error(
+          `[SyncManager] Dropping unrecoverable PROFILE outbox item ${row.id}`,
+          error
+        );
+        await deleteOutboxItems([row.id]);
+        await profileRepo.markProfileSynced(row.entityId);
+        return true;
+      }
+      return false;
+    }
+  }
+
+  private async pushEntityBatch(
+    entityType: SyncOutboxRow['entityType'],
+    batch: SyncOutboxRow[]
+  ): Promise<void> {
+    if (entityType === 'VENDOR') {
+      await this.flushVendorBatch(batch);
+    } else if (entityType === 'CALL_LOG') {
+      await this.flushCallLogBatch(batch);
+    } else if (entityType === 'NOTE') {
+      await this.flushNoteBatch(batch);
+    }
+  }
+
+  private async flushBatchWithFallback(
+    entityType: SyncOutboxRow['entityType'],
+    batch: SyncOutboxRow[]
+  ): Promise<boolean> {
+    try {
+      await this.pushEntityBatch(entityType, batch);
+      await deleteOutboxItems(batch.map((item) => item.id));
+      await this.notifyPendingCount();
+      return true;
+    } catch (error) {
+      if (batch.length > 1 && isSplittableClientError(error)) {
+        logger.warn(
+          `[SyncManager] Splitting ${entityType} batch (${batch.length} items) after client error`,
+          error
+        );
+        for (const row of batch) {
+          const itemOk = await this.flushSingleEntityRow(entityType, row);
+          if (!itemOk) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      const message = error instanceof Error ? error.message : 'Sync batch failed';
+      for (const row of batch) {
+        await recordOutboxError(row.id, message);
+      }
+      await this.handleApiError(error);
+
+      if (batch.length === 1 && isUnrecoverableSingleItemError(error, batch[0])) {
+        logger.error(
+          `[SyncManager] Dropping unrecoverable ${entityType} outbox item ${batch[0].id}`,
+          error
+        );
+        await deleteOutboxItems([batch[0].id]);
+        await this.markSingleEntitySynced(entityType, batch[0]);
+        await this.notifyPendingCount();
+        return true;
+      }
+
+      return false;
+    }
+  }
+
+  private async flushSingleEntityRow(
+    entityType: SyncOutboxRow['entityType'],
+    row: SyncOutboxRow
+  ): Promise<boolean> {
+    try {
+      await this.pushEntityBatch(entityType, [row]);
+      await deleteOutboxItems([row.id]);
+      await this.notifyPendingCount();
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Sync item failed';
+      await recordOutboxError(row.id, message);
+      await this.handleApiError(error);
+
+      if (isUnrecoverableSingleItemError(error, row)) {
+        logger.error(
+          `[SyncManager] Dropping unrecoverable ${entityType} outbox item ${row.id}`,
+          error
+        );
+        await deleteOutboxItems([row.id]);
+        await this.markSingleEntitySynced(entityType, row);
+        await this.notifyPendingCount();
+        return true;
+      }
+
+      return false;
+    }
+  }
+
+  private async markSingleEntitySynced(
+    entityType: SyncOutboxRow['entityType'],
+    row: SyncOutboxRow
+  ): Promise<void> {
+    if (entityType === 'VENDOR') {
+      if (row.operation === 'DELETE') {
+        await vendorRepo.hardDeleteSyncedVendors([row.entityId]);
+      } else {
+        await vendorRepo.markVendorsSynced([row.entityId]);
+      }
+    } else if (entityType === 'CALL_LOG') {
+      await callLogRepo.markCallLogsSynced([row.entityId]);
+    } else if (entityType === 'NOTE') {
+      await noteRepo.markNotesSynced([row.entityId]);
     }
   }
 
@@ -373,19 +575,30 @@ class SyncManagerImpl {
   private async executePullAll(): Promise<boolean> {
     const token = await getAuthToken();
     if (!token) {
+      await this.notifyPendingCount();
       return false;
     }
 
     const netState = await NetInfo.fetch();
     if (netState.isConnected === false) {
+      await this.notifyPendingCount();
       return false;
     }
 
-    await this.flushOutbox();
-
-    this.callbacks.onSyncStateChanged?.(true);
+    this.beginSyncUiState();
 
     try {
+      const flushed = await this.flushOutbox({ bypassReachabilityCheck: true });
+
+      if (!(await getAuthToken())) {
+        return false;
+      }
+
+      if (!flushed) {
+        await this.notifyPendingCount();
+        return false;
+      }
+
       const meResponse = await getMe();
       const syncedUser = mapApiUserToUser(meResponse.user);
       await profileRepo.upsertSyncedProfile(syncedUser);
@@ -469,9 +682,10 @@ class SyncManagerImpl {
       return true;
     } catch (error) {
       await this.handleApiError(error);
+      await this.notifyPendingCount();
       return false;
     } finally {
-      this.callbacks.onSyncStateChanged?.(false);
+      this.endSyncUiState();
     }
   }
 
@@ -480,10 +694,15 @@ class SyncManagerImpl {
     this.callbacks = callbacks;
 
     this.netInfoUnsubscribe = NetInfo.addEventListener((state) => {
-      if (state.isConnected) {
-        void this.flushOutbox().then((ok) => {
+      if (state.isConnected && state.isInternetReachable !== false) {
+        void this.flushOutbox().then(async (ok) => {
           if (ok) {
             void this.callbacks.onDataSynced?.();
+            return;
+          }
+          const remaining = await getPendingOutboxCount();
+          if (remaining > 0) {
+            this.scheduleReconnectRetry();
           }
         });
       }
@@ -500,6 +719,7 @@ class SyncManagerImpl {
   }
 
   stopListeners(): void {
+    this.clearReconnectRetryTimer();
     if (this.netInfoUnsubscribe) {
       this.netInfoUnsubscribe();
       this.netInfoUnsubscribe = null;

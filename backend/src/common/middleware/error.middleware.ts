@@ -3,7 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { ZodError } from 'zod';
 
-import { env } from '../../config/env';
+import { config } from '../../config/env';
 import { AppError } from '../errors/AppError';
 
 interface ErrorResponseBody {
@@ -83,13 +83,13 @@ export function errorMiddleware(
   }
 
   const fallbackMessage =
-    env.NODE_ENV === 'production'
+    config.isProd || config.nodeEnv === 'production'
       ? 'Internal server error'
       : err instanceof Error
         ? err.message
         : 'Unexpected internal error';
 
-  if (env.NODE_ENV !== 'test') {
+  if (config.nodeEnv !== 'test') {
     console.error('[ErrorMiddleware]', err);
   }
 

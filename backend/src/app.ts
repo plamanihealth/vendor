@@ -5,7 +5,7 @@ import helmet from 'helmet';
 
 import { ForbiddenError, NotFoundError } from './common/errors/AppError';
 import { errorMiddleware } from './common/middleware/error.middleware';
-import { env } from './config/env';
+import { config } from './config/env';
 import { apiRouter, healthCheckHandler } from './routes';
 
 function buildCorsOptions(): CorsOptions {
@@ -17,17 +17,17 @@ function buildCorsOptions(): CorsOptions {
         return;
       }
 
-      if (env.allowedCorsOrigins.includes('*')) {
+      if (config.corsOrigins.includes('*')) {
         callback(null, true);
         return;
       }
 
-      if (env.allowedCorsOrigins.includes(origin)) {
+      if (config.corsOrigins.includes(origin)) {
         callback(null, true);
         return;
       }
 
-      if (env.NODE_ENV !== 'production') {
+      if (config.isDev && config.nodeEnv !== 'production') {
         callback(null, true);
         return;
       }
@@ -54,8 +54,8 @@ export function createApp(): Express {
   app.get('/health', healthCheckHandler);
 
   const apiLimiter = rateLimit({
-    windowMs: env.RATE_LIMIT_WINDOW_MS,
-    limit: env.RATE_LIMIT_MAX,
+    windowMs: config.rateLimitWindowMs,
+    limit: config.rateLimitMax,
     standardHeaders: true,
     legacyHeaders: false,
     skip: (req) => req.path === '/health',

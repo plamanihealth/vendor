@@ -63,7 +63,7 @@ export async function getPendingOutboxItems(): Promise<SyncOutboxRow[]> {
   const rows = await db.getAllAsync<RawSyncOutboxRow>(
     `SELECT id, entity_type, entity_id, operation, payload_json, created_at, retry_count, last_error
      FROM sync_outbox
-     ORDER BY created_at ASC`
+     ORDER BY created_at ASC, rowid ASC`
   );
 
   return rows.map((row) => ({
@@ -124,4 +124,15 @@ export async function recordOutboxError(
       id
     );
   });
+}
+
+export async function getLatestOutboxError(): Promise<string | null> {
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<{ last_error: string | null }>(
+    `SELECT last_error FROM sync_outbox
+     WHERE last_error IS NOT NULL
+     ORDER BY created_at ASC, rowid ASC
+     LIMIT 1`
+  );
+  return row?.last_error ?? null;
 }

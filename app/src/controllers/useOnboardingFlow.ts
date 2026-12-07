@@ -149,7 +149,15 @@ export function useWelcomeAuthController(): WelcomeAuthControllerResult {
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
-    authRepository.configureGoogleSignIn();
+    try {
+      authRepository.configureGoogleSignIn();
+    } catch (error: unknown) {
+      setAuthError(
+        error instanceof Error
+          ? error.message
+          : 'Google Sign-In configuration error.'
+      );
+    }
   }, []);
 
   const handleGoogleSignIn = useCallback(async () => {

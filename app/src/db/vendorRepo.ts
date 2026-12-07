@@ -462,6 +462,32 @@ export const vendorRepo = {
         return;
       }
       const placeholders = staleIds.map(() => '?').join(', ');
+      const staleLogs = await txn.getAllAsync<{ id: string }>(
+        `SELECT id FROM call_logs WHERE vendor_id IN (${placeholders})`,
+        ...staleIds
+      );
+      const staleNotes = await txn.getAllAsync<{ id: string }>(
+        `SELECT id FROM vendor_notes WHERE vendor_id IN (${placeholders})`,
+        ...staleIds
+      );
+      await txn.runAsync(
+        `DELETE FROM sync_outbox WHERE entity_type = 'VENDOR' AND entity_id IN (${placeholders})`,
+        ...staleIds
+      );
+      if (staleLogs.length > 0) {
+        const logPlaceholders = staleLogs.map(() => '?').join(', ');
+        await txn.runAsync(
+          `DELETE FROM sync_outbox WHERE entity_type = 'CALL_LOG' AND entity_id IN (${logPlaceholders})`,
+          ...staleLogs.map((l) => l.id)
+        );
+      }
+      if (staleNotes.length > 0) {
+        const notePlaceholders = staleNotes.map(() => '?').join(', ');
+        await txn.runAsync(
+          `DELETE FROM sync_outbox WHERE entity_type = 'NOTE' AND entity_id IN (${notePlaceholders})`,
+          ...staleNotes.map((n) => n.id)
+        );
+      }
       await txn.runAsync(
         `DELETE FROM vendor_notes WHERE vendor_id IN (${placeholders})`,
         ...staleIds

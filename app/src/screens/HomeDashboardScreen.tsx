@@ -203,7 +203,13 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
             <Text style={styles.brandTitle}>Plamani</Text>
           </View>
           <View style={styles.headerRight}>
-            <SyncStatusPill isSyncing={isSyncing} pendingCount={pendingSyncCount} />
+            <SyncStatusPill
+              isSyncing={isSyncing}
+              pendingCount={pendingSyncCount}
+              onPress={() => {
+                void handleRefresh();
+              }}
+            />
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="User profile"

@@ -91,20 +91,19 @@ export class NoteService {
           );
         }
 
-        if (mutation.payload.callLogId) {
+        let resolvedCallLogId: string | null = mutation.payload.callLogId ?? null;
+        if (resolvedCallLogId) {
           const callLog = await callLogRepository.findById(
-            mutation.payload.callLogId,
+            resolvedCallLogId,
             tx
           );
-          if (!callLog || callLog.userId !== userId) {
-            throw new NotFoundError(
-              `CallLog ${mutation.payload.callLogId} not found for user`
-            );
-          }
-          if (callLog.vendorId !== mutation.payload.vendorId) {
-            throw new BadRequestError(
-              `CallLog ${mutation.payload.callLogId} does not belong to vendor ${mutation.payload.vendorId}`
-            );
+          if (
+            !callLog ||
+            callLog.userId !== userId ||
+            callLog.vendorId !== mutation.payload.vendorId
+          ) {
+            // CallLog may have been cleared/deleted concurrently; preserve note on vendor (SetNull parity).
+            resolvedCallLogId = null;
           }
         }
 
@@ -115,7 +114,7 @@ export class NoteService {
             existing.id,
             {
               vendorId: mutation.payload.vendorId,
-              callLogId: mutation.payload.callLogId ?? null,
+              callLogId: resolvedCallLogId,
               content: mutation.payload.content,
               notedAt,
               deletedAt: null,
@@ -129,7 +128,7 @@ export class NoteService {
               id: mutation.id,
               userId,
               vendorId: mutation.payload.vendorId,
-              callLogId: mutation.payload.callLogId ?? null,
+              callLogId: resolvedCallLogId,
               content: mutation.payload.content,
               notedAt,
               createdAt: clientUpdatedAt,

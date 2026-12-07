@@ -2,6 +2,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 
+import { getLatestOutboxError } from '../db/outboxRepo';
 import type { CallLogEntry } from '../models/CallLog';
 import type { CreateVendorInput, DateGroup, Vendor } from '../models/Vendor';
 import { CallerIdBridge, type CallerIdStatus } from '../native/CallerIdBridge';
@@ -380,12 +381,31 @@ export function useHomeController(): HomeControllerResult {
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     try {
-      await refreshFromBackend();
+      const hadPending = pendingSyncCount > 0;
+      const synced = await refreshFromBackend();
       await refreshCallerIdStatus();
+
+      if (synced) {
+        if (hadPending) {
+          showToast('All changes synced');
+        }
+      } else {
+        const remaining = await SyncManager.getPendingCount();
+        if (remaining > 0) {
+          const lastError = await getLatestOutboxError();
+          showToast(
+            lastError
+              ? `Sync pending (${remaining}): ${lastError}`
+              : `${remaining} changes waiting for internet`
+          );
+        } else {
+          showToast('Unable to refresh right now');
+        }
+      }
     } finally {
       setIsRefreshing(false);
     }
-  }, [refreshCallerIdStatus, refreshFromBackend]);
+  }, [pendingSyncCount, refreshCallerIdStatus, refreshFromBackend, showToast]);
 
   const handleRequestCallScreeningRole = useCallback(async () => {
     await CallerIdBridge.requestCallScreeningRole();

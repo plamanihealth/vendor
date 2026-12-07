@@ -1,27 +1,23 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import React from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { theme } from '../../theme/theme';
 
 export interface SyncStatusPillProps {
   isSyncing: boolean;
   pendingCount: number;
+  onPress?: () => void;
 }
 
 export const SyncStatusPill: React.FC<SyncStatusPillProps> = React.memo(
-  ({ isSyncing, pendingCount }) => {
+  ({ isSyncing, pendingCount, onPress }) => {
     if (!isSyncing && pendingCount <= 0) {
       return null;
     }
 
-    return (
-      <View
-        style={[
-          styles.pill,
-          isSyncing ? styles.pillSyncing : styles.pillPending,
-        ]}
-      >
+    const content = (
+      <>
         {isSyncing ? (
           <ActivityIndicator size="small" color={theme.colors.actionBlue} />
         ) : (
@@ -39,6 +35,34 @@ export const SyncStatusPill: React.FC<SyncStatusPillProps> = React.memo(
         >
           {isSyncing ? 'Syncing' : `${pendingCount} pending`}
         </Text>
+      </>
+    );
+
+    if (!isSyncing && onPress) {
+      return (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Retry syncing ${pendingCount} pending changes`}
+          onPress={onPress}
+          style={({ pressed }) => [
+            styles.pill,
+            styles.pillPending,
+            pressed && styles.pillPressed,
+          ]}
+        >
+          {content}
+        </Pressable>
+      );
+    }
+
+    return (
+      <View
+        style={[
+          styles.pill,
+          isSyncing ? styles.pillSyncing : styles.pillPending,
+        ]}
+      >
+        {content}
       </View>
     );
   }
@@ -60,6 +84,9 @@ const styles = StyleSheet.create({
   },
   pillPending: {
     backgroundColor: theme.colors.warningContainer,
+  },
+  pillPressed: {
+    opacity: 0.75,
   },
   label: {
     ...theme.typography.labelSm,

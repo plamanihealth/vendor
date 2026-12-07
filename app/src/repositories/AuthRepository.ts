@@ -7,6 +7,7 @@ import {
   postGoogleAuth,
   saveAuthToken,
 } from '../api/client';
+import { appConfig } from '../config/env';
 import { mapApiUserToUser, profileRepo } from '../db/profileRepo';
 import type { UpdateUserProfileInput, User } from '../models/User';
 
@@ -31,9 +32,15 @@ class NativeGoogleAuthRepository implements IAuthRepository {
       return;
     }
 
+    if (!appConfig.googleWebClientId) {
+      throw new Error(
+        'Missing Google Web Client ID configuration. Check EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID.'
+      );
+    }
+
     GoogleSignin.configure({
-      webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
-      iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
+      webClientId: appConfig.googleWebClientId,
+      iosClientId: appConfig.googleIosClientId || undefined,
       offlineAccess: false,
     });
     isConfigured = true;
@@ -52,7 +59,7 @@ class NativeGoogleAuthRepository implements IAuthRepository {
     const { idToken } = response.data;
     if (!idToken) {
       throw new Error(
-        'Google Sign-In did not return an ID token. Check EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID configuration.'
+        'Google Sign-In did not return an ID token. Check Google Web Client ID configuration.'
       );
     }
 

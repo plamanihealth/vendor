@@ -1,13 +1,15 @@
 import { createApp } from './app';
-import { env } from './config/env';
+import { config } from './config/env';
 import { disconnectPrisma, prisma } from './lib/prisma';
 
 async function bootstrap(): Promise<void> {
   await prisma.$connect();
 
   const app = createApp();
-  const server = app.listen(env.PORT, '0.0.0.0', () => {
-    console.log(`[Plamani Backend] Listening on 0.0.0.0:${env.PORT} (${env.NODE_ENV})`);
+  const server = app.listen(config.port, '0.0.0.0', () => {
+    console.log(
+      `[Plamani Backend] Listening on 0.0.0.0:${config.port} (profile=${config.profile}, nodeEnv=${config.nodeEnv})`
+    );
   });
 
   let isShuttingDown = false;

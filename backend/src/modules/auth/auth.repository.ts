@@ -18,7 +18,7 @@ export class AuthRepository {
 
   /**
    * Upserts user by `googleSub` on login without overwriting user-edited
-   * profile fields (`name`, `companyName`, `phone`, `gstin`, `services`).
+   * profile fields (`name`, `companyName`, `phone`, `services`).
    */
   async upsertByGoogleSub(data: UpsertGoogleUserData): Promise<User> {
     return prisma.user.upsert({

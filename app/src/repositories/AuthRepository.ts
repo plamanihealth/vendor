@@ -97,8 +97,7 @@ class NativeGoogleAuthRepository implements IAuthRepository {
   async refreshProfileFromServer(): Promise<User> {
     const meResponse = await getMe();
     const serverUser = mapApiUserToUser(meResponse.user);
-    await profileRepo.upsertSyncedProfile(serverUser);
-    return serverUser;
+    return profileRepo.upsertSyncedProfile(serverUser);
   }
 
   async updateUserProfile(currentUser: User, input: UpdateUserProfileInput): Promise<User> {

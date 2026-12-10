@@ -2,6 +2,8 @@ import { create } from 'zustand';
 
 import { ApiError } from '../api/client';
 import { clearAllDatabaseTables } from '../db/database';
+import { hasPendingOutboxForEntity } from '../db/outboxRepo';
+import { profileRepo } from '../db/profileRepo';
 import type { UpdateUserProfileInput, User } from '../models/User';
 import { CallerIdBridge } from '../native/CallerIdBridge';
 import { authRepository } from '../repositories/AuthRepository';
@@ -26,6 +28,7 @@ interface AuthState {
   user: User;
   acceptConsent: () => void;
   hydrateSession: () => Promise<boolean>;
+  refreshProfile: () => Promise<User | null>;
   setSyncedUser: (user: User) => void;
   loginWithGoogle: () => Promise<'success' | 'cancelled'>;
   logout: () => Promise<void>;
@@ -84,6 +87,28 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ user });
   },
 
+  refreshProfile: async () => {
+    try {
+      const hasPendingProfile = await hasPendingOutboxForEntity('PROFILE');
+      let latestUser: User | null = null;
+      if (!hasPendingProfile) {
+        try {
+          latestUser = await authRepository.refreshProfileFromServer();
+        } catch {
+          latestUser = await profileRepo.getProfile();
+        }
+      } else {
+        latestUser = await profileRepo.getProfile();
+      }
+      if (latestUser) {
+        set({ user: latestUser });
+      }
+      return latestUser;
+    } catch {
+      return null;
+    }
+  },
+
   loginWithGoogle: async () => {
     set({ isLoadingAuth: true });
     try {
@@ -122,7 +147,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   updateProfile: async (input) => {
     const updatedUser = await authRepository.updateUserProfile(get().user, input);
     set({ user: updatedUser });
-    void SyncManager.flushOutbox();
-    return updatedUser;
+    try {
+      await SyncManager.flushOutbox({ bypassReachabilityCheck: true });
+    } catch {
+      // Offline edits stay safely queued in SQLite sync_outbox for retry.
+    }
+    const persisted = await profileRepo.getProfile();
+    if (persisted) {
+      set({ user: persisted });
+      return persisted;
+    }
+    return get().user.id ? get().user : updatedUser;
   },
 }));

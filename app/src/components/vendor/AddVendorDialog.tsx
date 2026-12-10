@@ -14,7 +14,9 @@ import {
 import { z } from 'zod';
 
 import type { CreateVendorInput } from '../../models/Vendor';
+import { useVendorStore } from '../../store/useVendorStore';
 import { theme } from '../../theme/theme';
+import { normalizePhoneNumber } from '../../utils/phoneNormalizer';
 import { AppButton } from '../ui/AppButton';
 import { AppInput } from '../ui/AppInput';
 
@@ -38,6 +40,7 @@ type VendorFormValues = z.infer<typeof vendorFormSchema>;
 export interface AddVendorDialogProps {
   visible: boolean;
   mode?: 'create' | 'edit';
+  vendorId?: string;
   initialValues?: {
     name: string;
     phone: string;
@@ -48,13 +51,14 @@ export interface AddVendorDialogProps {
 }
 
 export const AddVendorDialog: React.FC<AddVendorDialogProps> = React.memo(
-  ({ visible, mode = 'create', initialValues, onClose, onSave }) => {
+  ({ visible, mode = 'create', vendorId, initialValues, onClose, onSave }) => {
     const isEdit = mode === 'edit';
 
     const {
       control,
       handleSubmit,
       reset,
+      setError,
       formState: { errors, isSubmitting },
     } = useForm<VendorFormValues>({
       resolver: zodResolver(vendorFormSchema),
@@ -78,11 +82,38 @@ export const AddVendorDialog: React.FC<AddVendorDialogProps> = React.memo(
     }, [initialValues?.memoryTag, initialValues?.name, initialValues?.phone, reset, visible]);
 
     const onSubmit = async (values: VendorFormValues): Promise<void> => {
-      await onSave({
-        name: values.name,
-        phone: values.phone,
-        memoryTag: values.memoryTag,
-      });
+      const normalized = normalizePhoneNumber(values.phone);
+      if (normalized.int64String) {
+        const existingVendors = useVendorStore.getState().vendors;
+        const duplicate = existingVendors.find(
+          (item) =>
+            item.phoneInt64 === normalized.int64String &&
+            (!isEdit || item.id !== vendorId)
+        );
+        if (duplicate) {
+          setError('phone', {
+            type: 'manual',
+            message: `This phone number is already saved for ${duplicate.name}.`,
+          });
+          return;
+        }
+      }
+
+      try {
+        await onSave({
+          name: values.name,
+          phone: values.phone,
+          memoryTag: values.memoryTag,
+        });
+      } catch (error) {
+        setError('phone', {
+          type: 'manual',
+          message:
+            error instanceof Error
+              ? error.message
+              : 'Unable to save contact with this phone number.',
+        });
+      }
     };
 
     return (

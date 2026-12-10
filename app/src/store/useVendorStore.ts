@@ -39,7 +39,8 @@ interface VendorState {
   deleteVendors: (vendorIds: string[]) => Promise<void>;
   recordVendorCall: (input: RecordVendorCallInput) => Promise<void>;
   clearAllCallLogs: () => Promise<void>;
-  clearVendorCallLogs: (vendorId: string) => Promise<void>;
+  clearVendorEmptyCallLogs: (vendorId: string) => Promise<number>;
+  clearVendorCallLogs: (vendorId: string) => Promise<number>;
   deleteCallLog: (vendorId: string, logId: string) => Promise<void>;
   addCallNote: (vendorId: string, logId: string, noteText: string) => Promise<void>;
   updateCallNote: (
@@ -181,10 +182,19 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     void SyncManager.syncNow();
   },
 
-  clearVendorCallLogs: async (vendorId) => {
-    await callLogRepo.softDeleteVendorCallLogsLocally(vendorId);
+  clearVendorEmptyCallLogs: async (vendorId) => {
+    const deletedCount = await callLogRepo.softDeleteEmptyVendorCallLogsLocally(vendorId);
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
+    return deletedCount;
+  },
+
+  clearVendorCallLogs: async (vendorId) => {
+    const deletedCount = await callLogRepo.softDeleteVendorCallLogsLocally(vendorId);
+    await get().hydrateFromDatabase();
+    void CallerIdBridge.syncDirectory();
+    void SyncManager.syncNow();
+    return deletedCount;
   },
 
   deleteCallLog: async (_vendorId, logId) => {

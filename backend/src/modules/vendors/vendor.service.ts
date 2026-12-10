@@ -1,5 +1,6 @@
 import {
   BadRequestError,
+  ConflictError,
   ForbiddenError,
   NotFoundError,
 } from '../../common/errors/AppError';
@@ -67,10 +68,18 @@ export class VendorService {
         }
 
         const normalizedPhone = normalizePhoneToE164(mutation.payload.phoneRaw);
-        const cleanedGstin =
-          mutation.payload.gstin && mutation.payload.gstin.length > 0
-            ? mutation.payload.gstin
-            : null;
+
+        const duplicateVendor = await vendorRepository.findOwnedActiveByPhoneInt64(
+          userId,
+          normalizedPhone.phoneInt64,
+          existing?.id,
+          tx
+        );
+        if (duplicateVendor) {
+          throw new ConflictError(
+            `A contact with phone number ${normalizedPhone.phoneRaw} already exists (${duplicateVendor.name}).`
+          );
+        }
 
         if (existing) {
           await vendorRepository.updateVendor(
@@ -83,7 +92,6 @@ export class VendorService {
               phoneRaw: normalizedPhone.phoneRaw,
               phoneE164: normalizedPhone.phoneE164,
               phoneInt64: normalizedPhone.phoneInt64,
-              gstin: cleanedGstin,
               deletedAt: null,
               updatedAt: clientUpdatedAt,
             },
@@ -101,7 +109,6 @@ export class VendorService {
               phoneRaw: normalizedPhone.phoneRaw,
               phoneE164: normalizedPhone.phoneE164,
               phoneInt64: normalizedPhone.phoneInt64,
-              gstin: cleanedGstin,
               createdAt: clientUpdatedAt,
               updatedAt: clientUpdatedAt,
             },

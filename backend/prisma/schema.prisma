@@ -21,7 +21,6 @@ model User {
   avatarUrl             String?
   companyName           String?
   phone                 String?
-  gstin                 String?
   services              String[]     @default([])
   callLogsClearedBefore DateTime?
   createdAt             DateTime     @default(now())
@@ -42,7 +41,6 @@ model Vendor {
   phoneRaw    String
   phoneE164   String
   phoneInt64  BigInt
-  gstin       String?
   deletedAt   DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt

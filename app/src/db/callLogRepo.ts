@@ -126,24 +126,49 @@ export const callLogRepo = {
   async createCallLogLocally(
     input: CreateCallLogLocalInput
   ): Promise<CallLogEntry | null> {
-    const db = await getDatabase();
-    if (input.osCallKey) {
-      const existingByOsKey = await db.getFirstAsync<{ id: string }>(
-        'SELECT id FROM call_logs WHERE os_call_key = ? LIMIT 1',
-        input.osCallKey
-      );
-      if (existingByOsKey) {
-        return null;
-      }
-    }
-
     const logId = generateUuid();
     const now = new Date().toISOString();
     const calledAt = input.calledAt ?? now;
     const durationSeconds = Math.max(0, Math.round(input.durationSeconds ?? 0));
     const backendDirection = toBackendDirection(input.direction);
+    let inserted = false;
 
     await runWriteTransaction(async (txn) => {
+      if (input.osCallKey) {
+        const existingByOsKey = await txn.getFirstAsync<{ id: string }>(
+          'SELECT id FROM call_logs WHERE os_call_key = ? LIMIT 1',
+          input.osCallKey
+        );
+        if (existingByOsKey) {
+          return;
+        }
+
+        // Only deduplicate across state-machine fallbacks (`sm_%`) vs OS CallLog rows (`os_cl_%`)
+        // so consecutive redials (`os_cl_%` vs `os_cl_%`) within 15s are preserved.
+        const isStateMachineKey = input.osCallKey.startsWith('sm_');
+        const isOsCallLogKey = input.osCallKey.startsWith('os_cl_');
+        if (isStateMachineKey || isOsCallLogKey) {
+          const conflictingKeyPattern = isStateMachineKey ? 'os_cl_%' : 'sm_%';
+          const existingCrossSourceCall = await txn.getFirstAsync<{ id: string }>(
+            `SELECT id FROM call_logs
+             WHERE vendor_id = ?
+               AND deleted_at IS NULL
+               AND (
+                 os_call_key LIKE ?
+                 ${isStateMachineKey ? "OR os_call_key LIKE 'sm_%'" : ''}
+               )
+               AND ABS(strftime('%s', called_at) - strftime('%s', ?)) <= 15
+             LIMIT 1`,
+            input.vendorId,
+            conflictingKeyPattern,
+            calledAt
+          );
+          if (existingCrossSourceCall) {
+            return;
+          }
+        }
+      }
+
       await txn.runAsync(
         `INSERT INTO call_logs (
            id, user_id, vendor_id, os_call_key, direction, duration_seconds,
@@ -177,7 +202,13 @@ export const callLogRepo = {
         },
         createdAt: now,
       });
+
+      inserted = true;
     });
+
+    if (!inserted) {
+      return null;
+    }
 
     const calledMs = new Date(calledAt).getTime();
     return {
@@ -222,14 +253,21 @@ export const callLogRepo = {
     });
   },
 
-  async softDeleteVendorCallLogsLocally(vendorId: string): Promise<void> {
+  async softDeleteEmptyVendorCallLogsLocally(vendorId: string): Promise<number> {
     const db = await getDatabase();
-    const activeRows = await db.getAllAsync<{ id: string }>(
-      'SELECT id FROM call_logs WHERE vendor_id = ? AND deleted_at IS NULL',
+    const emptyRows = await db.getAllAsync<{ id: string }>(
+      `SELECT cl.id
+       FROM call_logs cl
+       WHERE cl.vendor_id = ?
+         AND cl.deleted_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM vendor_notes vn
+           WHERE vn.call_log_id = cl.id AND vn.deleted_at IS NULL
+         )`,
       vendorId
     );
-    if (activeRows.length === 0) {
-      return;
+    if (emptyRows.length === 0) {
+      return 0;
     }
 
     const now = new Date().toISOString();
@@ -237,13 +275,18 @@ export const callLogRepo = {
       await txn.runAsync(
         `UPDATE call_logs
          SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
-         WHERE vendor_id = ? AND deleted_at IS NULL`,
+         WHERE vendor_id = ?
+           AND deleted_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM vendor_notes vn
+             WHERE vn.call_log_id = call_logs.id AND vn.deleted_at IS NULL
+           )`,
         now,
         now,
         vendorId
       );
 
-      for (const row of activeRows) {
+      for (const row of emptyRows) {
         await enqueueOutboxEvent(txn, {
           entityType: 'CALL_LOG',
           entityId: row.id,
@@ -256,6 +299,84 @@ export const callLogRepo = {
         });
       }
     });
+
+    return emptyRows.length;
+  },
+
+  async softDeleteVendorCallLogsLocally(vendorId: string): Promise<number> {
+    const db = await getDatabase();
+    const activeCallRows = await db.getAllAsync<{ id: string }>(
+      'SELECT id FROM call_logs WHERE vendor_id = ? AND deleted_at IS NULL',
+      vendorId
+    );
+    const activeNoteRows = await db.getAllAsync<{ id: string }>(
+      'SELECT id FROM vendor_notes WHERE vendor_id = ? AND deleted_at IS NULL',
+      vendorId
+    );
+    if (activeCallRows.length === 0 && activeNoteRows.length === 0) {
+      return 0;
+    }
+
+    const now = new Date().toISOString();
+    await runWriteTransaction(async (txn) => {
+      if (activeCallRows.length > 0) {
+        await txn.runAsync(
+          `UPDATE call_logs
+           SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
+           WHERE vendor_id = ? AND deleted_at IS NULL`,
+          now,
+          now,
+          vendorId
+        );
+
+        for (const row of activeCallRows) {
+          await enqueueOutboxEvent(txn, {
+            entityType: 'CALL_LOG',
+            entityId: row.id,
+            operation: 'DELETE',
+            payload: {
+              id: row.id,
+              clientUpdatedAt: now,
+            },
+            createdAt: now,
+          });
+        }
+      }
+
+      if (activeNoteRows.length > 0) {
+        await txn.runAsync(
+          `UPDATE vendor_notes
+           SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
+           WHERE vendor_id = ? AND deleted_at IS NULL`,
+          now,
+          now,
+          vendorId
+        );
+
+        for (const row of activeNoteRows) {
+          await enqueueOutboxEvent(txn, {
+            entityType: 'NOTE',
+            entityId: row.id,
+            operation: 'DELETE',
+            payload: {
+              id: row.id,
+              clientUpdatedAt: now,
+            },
+            createdAt: now,
+          });
+        }
+      }
+
+      await txn.runAsync(
+        `UPDATE vendors
+         SET last_note_snippet = NULL, updated_at = ?
+         WHERE id = ?`,
+        now,
+        vendorId
+      );
+    });
+
+    return activeCallRows.length + activeNoteRows.length;
   },
 
   async clearAllCallLogsLocally(): Promise<void> {

@@ -13,7 +13,6 @@ interface RawProfileRow {
   company_name: string | null;
   industry_tag: string | null;
   phone: string | null;
-  gstin: string | null;
   services_json: string;
   call_logs_cleared_before: string | null;
   sync_status: string;
@@ -52,7 +51,6 @@ function mapRowToUser(row: RawProfileRow): User {
     companyName: row.company_name ?? '',
     industryTag: row.industry_tag ?? buildIndustryTag(row.company_name),
     phone: row.phone ?? '',
-    gstin: row.gstin ?? undefined,
     services: parseServicesJson(row.services_json),
     callLogsClearedBefore: row.call_logs_cleared_before,
     updatedAt: row.updated_at,
@@ -69,7 +67,6 @@ export function mapApiUserToUser(dto: ApiUserDto): User {
     companyName: dto.companyName ?? '',
     industryTag: buildIndustryTag(dto.companyName),
     phone: dto.phone ?? '',
-    gstin: dto.gstin ?? undefined,
     services: dto.services,
     callLogsClearedBefore: dto.callLogsClearedBefore,
     updatedAt: dto.updatedAt,
@@ -92,8 +89,8 @@ export const profileRepo = {
       await db.runAsync(
         `INSERT INTO user_profile (
            id, google_sub, email, name, avatar_url, company_name, industry_tag,
-           phone, gstin, services_json, call_logs_cleared_before, sync_status, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?)
+           phone, services_json, call_logs_cleared_before, sync_status, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?)
          ON CONFLICT(id) DO UPDATE SET
            google_sub = excluded.google_sub,
            email = excluded.email,
@@ -102,7 +99,6 @@ export const profileRepo = {
            company_name = excluded.company_name,
            industry_tag = excluded.industry_tag,
            phone = excluded.phone,
-           gstin = excluded.gstin,
            services_json = excluded.services_json,
            call_logs_cleared_before = excluded.call_logs_cleared_before,
            sync_status = 'SYNCED',
@@ -116,7 +112,6 @@ export const profileRepo = {
         user.companyName || null,
         user.industryTag,
         user.phone || null,
-        user.gstin ?? null,
         JSON.stringify(user.services),
         user.callLogsClearedBefore ?? null,
         now
@@ -136,7 +131,6 @@ export const profileRepo = {
       : '';
     const cleanedCompany = input.companyName.trim();
     const industryTag = buildIndustryTag(cleanedCompany);
-    const cleanedGstin = input.gstin?.trim().toUpperCase() || undefined;
     const now = new Date().toISOString();
 
     const updated: User = {
@@ -145,7 +139,6 @@ export const profileRepo = {
       companyName: cleanedCompany,
       industryTag,
       phone: normalizedPhone,
-      gstin: cleanedGstin,
       services: input.services,
       updatedAt: now,
     };
@@ -154,14 +147,13 @@ export const profileRepo = {
       await txn.runAsync(
         `INSERT INTO user_profile (
            id, google_sub, email, name, avatar_url, company_name, industry_tag,
-           phone, gstin, services_json, call_logs_cleared_before, sync_status, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+           phone, services_json, call_logs_cleared_before, sync_status, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            company_name = excluded.company_name,
            industry_tag = excluded.industry_tag,
            phone = excluded.phone,
-           gstin = excluded.gstin,
            services_json = excluded.services_json,
            sync_status = 'PENDING',
            updated_at = excluded.updated_at`,
@@ -173,7 +165,6 @@ export const profileRepo = {
         updated.companyName || null,
         updated.industryTag,
         updated.phone || null,
-        updated.gstin ?? null,
         JSON.stringify(updated.services),
         updated.callLogsClearedBefore ?? null,
         now
@@ -187,7 +178,6 @@ export const profileRepo = {
           name: updated.fullName,
           companyName: updated.companyName || null,
           phone: updated.phone || null,
-          gstin: updated.gstin ?? null,
           services: updated.services,
         },
         createdAt: now,

@@ -1,71 +1,22 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import React from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { CallerIdStatus } from '../../native/CallerIdBridge';
 import { theme } from '../../theme/theme';
+import { getCallerIdBannerCopy } from '../../utils/callerIdPermissions';
 
 export interface CallerIdBannerProps {
   status: CallerIdStatus;
-  onEnablePrimary: () => void;
-  onEnableOverlay?: () => void;
-  onEnablePhonePermissions?: () => void;
-  onDismiss?: () => void;
+  onAllowCallerId: () => void;
 }
 
 export const CallerIdBanner: React.FC<CallerIdBannerProps> = React.memo(
-  ({ status, onEnablePrimary, onEnableOverlay, onEnablePhonePermissions, onDismiss }) => {
-    if (!status.isSupported) {
+  ({ status, onAllowCallerId }) => {
+    const copy = getCallerIdBannerCopy(status);
+    if (!copy.visible) {
       return null;
     }
-
-    const isAndroidComplete =
-      status.platform === 'android' &&
-      status.hasPhonePermissions &&
-      status.hasCallScreeningRole &&
-      status.hasOverlayPermission;
-    const isIosComplete =
-      status.platform === 'ios' && status.callDirectoryEnabled;
-
-    if (isAndroidComplete || isIosComplete) {
-      return null;
-    }
-
-    const title =
-      Platform.OS === 'ios'
-        ? 'Enable iOS Caller ID'
-        : !status.hasPhonePermissions
-          ? 'Allow Phone & Call Log Access'
-          : !status.hasCallScreeningRole
-            ? 'Enable Vendor Caller ID'
-            : 'Enable Floating Call Banner';
-
-    const description =
-      Platform.OS === 'ios'
-        ? 'Open Settings → Phone → Call Blocking & Identification and enable Plamani.'
-        : !status.hasPhonePermissions
-          ? 'Required so Plamani detects incoming & outgoing vendor calls even when the app is closed.'
-          : !status.hasCallScreeningRole
-            ? 'Set Plamani as your Caller ID & Spam app to identify B2B vendor calls instantly.'
-            : 'Allow overlay permission so vendor details and your last call note pop up during rings.';
-
-    const actionLabel =
-      Platform.OS === 'ios'
-        ? 'Open Settings'
-        : !status.hasPhonePermissions
-          ? 'Grant Permissions'
-          : !status.hasCallScreeningRole
-            ? 'Allow Caller ID'
-            : 'Allow Overlay';
-
-    const handlePressAction =
-      Platform.OS === 'android'
-        ? !status.hasPhonePermissions && onEnablePhonePermissions
-          ? onEnablePhonePermissions
-          : !status.hasCallScreeningRole
-            ? onEnablePrimary
-            : onEnableOverlay ?? onEnablePrimary
-        : onEnablePrimary;
 
     return (
       <View style={styles.container}>
@@ -78,27 +29,15 @@ export const CallerIdBanner: React.FC<CallerIdBannerProps> = React.memo(
         </View>
 
         <View style={styles.content}>
-          <View style={styles.titleRow}>
-            <Text style={styles.title}>{title}</Text>
-            {onDismiss ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Dismiss Caller ID setup"
-                onPress={onDismiss}
-                hitSlop={8}
-              >
-                <MaterialIcons name="close" size={16} color={theme.colors.textMuted} />
-              </Pressable>
-            ) : null}
-          </View>
-          <Text style={styles.description}>{description}</Text>
+          <Text style={styles.title}>{copy.title}</Text>
+          <Text style={styles.description}>{copy.description}</Text>
 
           <Pressable
             accessibilityRole="button"
-            onPress={handlePressAction}
+            onPress={onAllowCallerId}
             style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
           >
-            <Text style={styles.actionText}>{actionLabel}</Text>
+            <Text style={styles.actionText}>{copy.actionLabel}</Text>
             <MaterialIcons
               name="chevron-right"
               size={16}

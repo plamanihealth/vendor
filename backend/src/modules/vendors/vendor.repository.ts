@@ -26,6 +26,22 @@ export class VendorRepository {
     });
   }
 
+  async findOwnedActiveByPhoneInt64(
+    userId: string,
+    phoneInt64: bigint,
+    excludeVendorId?: string,
+    tx: Prisma.TransactionClient = prisma
+  ): Promise<Vendor | null> {
+    return tx.vendor.findFirst({
+      where: {
+        userId,
+        phoneInt64,
+        deletedAt: null,
+        ...(excludeVendorId ? { id: { not: excludeVendorId } } : {}),
+      },
+    });
+  }
+
   async findOwnedByIds(
     userId: string,
     vendorIds: string[],

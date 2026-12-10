@@ -1,15 +1,25 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ScreenWrapper } from '../components/layout/ScreenWrapper';
 import { Avatar } from '../components/ui/Avatar';
 import { LogoutConfirmSheet } from '../components/ui/LogoutConfirmSheet';
 import type { MainStackParamList } from '../navigation/types';
-import { CallerIdBridge, type CallerIdStatus } from '../native/CallerIdBridge';
+import {
+  CallerIdBridge,
+  type CallerIdStatus,
+  DEFAULT_CALLER_ID_STATUS,
+} from '../native/CallerIdBridge';
 import { useAuthStore } from '../store/useAuthStore';
 import { theme } from '../theme/theme';
+import {
+  getCallerIdBannerCopy,
+  isCallerIdSetupComplete,
+  openDevicePermissionSettings,
+  routeNextCallerIdPermission,
+} from '../utils/callerIdPermissions';
 import { formatUserProfileShareMessage, shareTextContent } from '../utils/linking';
 
 type Props = NativeStackScreenProps<MainStackParamList, 'ProfileSettings'>;
@@ -18,14 +28,9 @@ export const ProfileSettingsScreen: React.FC<Props> = ({ navigation }) => {
   const user = useAuthStore((state) => state.user);
   const logout = useAuthStore((state) => state.logout);
   const [isLogoutSheetOpen, setIsLogoutSheetOpen] = useState(false);
-  const [callerIdStatus, setCallerIdStatus] = useState<CallerIdStatus>({
-    platform: 'other',
-    isSupported: false,
-    hasCallScreeningRole: false,
-    hasOverlayPermission: false,
-    hasPhonePermissions: false,
-    callDirectoryEnabled: false,
-  });
+  const [callerIdStatus, setCallerIdStatus] = useState<CallerIdStatus>(
+    DEFAULT_CALLER_ID_STATUS
+  );
 
   const refreshCallerIdStatus = useCallback(async () => {
     const status = await CallerIdBridge.getStatus();
@@ -34,22 +39,23 @@ export const ProfileSettingsScreen: React.FC<Props> = ({ navigation }) => {
 
   useEffect(() => {
     void refreshCallerIdStatus();
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void refreshCallerIdStatus();
+      }
+    });
+    return () => {
+      sub.remove();
+    };
   }, [refreshCallerIdStatus]);
 
   const handleConfigureCallerId = useCallback(async () => {
-    if (callerIdStatus.platform === 'ios') {
-      await CallerIdBridge.openCallDirectorySettings();
-    } else if (callerIdStatus.platform === 'android') {
-      if (!callerIdStatus.hasPhonePermissions) {
-        await CallerIdBridge.requestPhonePermissions();
-      } else if (!callerIdStatus.hasCallScreeningRole) {
-        await CallerIdBridge.requestCallScreeningRole();
-      } else {
-        await CallerIdBridge.requestOverlayPermission();
-      }
-    }
-    await refreshCallerIdStatus();
-  }, [callerIdStatus, refreshCallerIdStatus]);
+    const updatedStatus = await routeNextCallerIdPermission(callerIdStatus);
+    setCallerIdStatus(updatedStatus);
+  }, [callerIdStatus]);
+
+  const isCallerIdReady = isCallerIdSetupComplete(callerIdStatus);
+  const callerIdStepCopy = getCallerIdBannerCopy(callerIdStatus);
 
   const handleShareProfile = useCallback(() => {
     void shareTextContent(
@@ -135,19 +141,40 @@ export const ProfileSettingsScreen: React.FC<Props> = ({ navigation }) => {
                 <View style={styles.menuTitleCol}>
                   <Text style={styles.menuTitle}>Vendor Caller ID</Text>
                   <Text style={styles.menuSubtitle}>
-                    {callerIdStatus.platform === 'ios'
-                      ? callerIdStatus.callDirectoryEnabled
+                    {isCallerIdReady
+                      ? callerIdStatus.platform === 'ios'
                         ? 'Call Directory active'
-                        : 'Enable in iOS Settings'
-                      : callerIdStatus.hasPhonePermissions &&
-                          callerIdStatus.hasCallScreeningRole &&
-                          callerIdStatus.hasOverlayPermission
-                        ? 'Screening, Receiver & Overlay active'
-                        : !callerIdStatus.hasPhonePermissions
-                          ? 'Tap to allow Phone & Call Log access'
-                          : !callerIdStatus.hasCallScreeningRole
-                            ? 'Tap to set Caller ID role'
-                            : 'Tap to allow call overlay'}
+                        : 'Caller ID & Overlay active'
+                      : callerIdStepCopy.description}
+                  </Text>
+                </View>
+              </View>
+              <MaterialIcons name="chevron-right" size={20} color={theme.colors.textOutline} />
+            </Pressable>
+          ) : null}
+
+          {callerIdStatus.isSupported && callerIdStatus.platform === 'android' ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                void openDevicePermissionSettings();
+              }}
+              style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
+            >
+              <View style={styles.menuLeft}>
+                <View style={styles.menuIconTile}>
+                  <MaterialIcons
+                    name="battery-saver"
+                    size={20}
+                    color={theme.colors.actionBlue}
+                  />
+                </View>
+                <View style={styles.menuTitleCol}>
+                  <Text style={styles.menuTitle}>App Info & Battery Settings</Text>
+                  <Text style={styles.menuSubtitle}>
+                    {callerIdStatus.isIgnoringBatteryOptimizations
+                      ? 'Unrestricted battery active'
+                      : 'Allow unrestricted battery & background pop-ups'}
                   </Text>
                 </View>
               </View>

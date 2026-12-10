@@ -75,6 +75,7 @@ export const VendorRowCard: React.FC<VendorRowCardProps> = React.memo(
 
         <Avatar
           name={vendor.name}
+          imageUri={'avatarUri' in vendor && typeof vendor.avatarUri === 'string' ? vendor.avatarUri : undefined}
           size="md"
           tone={vendor.avatarTone ?? 'secondary'}
         />

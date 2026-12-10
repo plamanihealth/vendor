@@ -5,7 +5,6 @@ import {
   deltaPullQuerySchema,
   uuidSchema,
 } from '../../common/schemas/sync.schema';
-import { isValidIndianGstin } from '../../utils/validators.util';
 
 export const vendorPayloadSchema = z.object({
   name: z.string().trim().min(1, 'Vendor name is required').max(160),
@@ -13,13 +12,6 @@ export const vendorPayloadSchema = z.object({
   memoryTag: z.string().trim().max(160).nullable().optional(),
   category: z.string().trim().max(100).nullable().optional(),
   phoneRaw: z.string().trim().min(7, 'Phone number is required').max(32),
-  gstin: z
-    .string()
-    .trim()
-    .transform((val) => val.toUpperCase())
-    .refine((val) => isValidIndianGstin(val), 'Invalid Indian GSTIN format')
-    .nullable()
-    .optional(),
 });
 
 export type VendorPayload = z.infer<typeof vendorPayloadSchema>;

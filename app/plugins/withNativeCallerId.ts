@@ -119,8 +119,14 @@ const OVERLAY_BADGE_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
 function buildCallerIdOverlayManagerKt(packageName: string): string {
   return `package ${packageName}.callerid
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -130,6 +136,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.CallLog
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
@@ -141,6 +148,10 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.modules.core.DeviceEventManagerModule
 import ${packageName}.MainActivity
 import ${packageName}.R
 import org.json.JSONArray
@@ -150,6 +161,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.math.abs
 
 data class MatchedVendor(
@@ -159,7 +172,6 @@ data class MatchedVendor(
     val category: String,
     val location: String,
     val memoryTag: String,
-    val gstin: String,
     val lastNoteSnippet: String,
     val lastCallSummary: String,
     val phoneDisplay: String,
@@ -167,9 +179,30 @@ data class MatchedVendor(
     val last10Digits: String
 )
 
+private data class CompletedCallSnapshot(
+    val vendor: MatchedVendor,
+    val direction: String,
+    val startedAtMs: Long,
+    val offhookAtMs: Long,
+    val wasAnswered: Boolean
+)
+
 object CallerIdOverlayManager {
 
+    private const val CALLER_NOTIFICATION_CHANNEL_ID = "plamani_caller_id_alerts"
+    private const val CALLER_NOTIFICATION_ID = 41001
+
     private val mainHandler = Handler(Looper.getMainLooper())
+    val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+
+    private val stateLock = Any()
+    private val prefsLock = Any()
+
+    @Volatile
+    private var reactAppContext: ReactApplicationContext? = null
+
+    @Volatile
+    private var appContextRef: Context? = null
 
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
@@ -184,24 +217,49 @@ object CallerIdOverlayManager {
 
     private var pendingOutgoingNumber: String = ""
     private var pendingOutgoingAtMs: Long = 0L
+    private var pendingIdleReconcileTask: Runnable? = null
+
+    fun attachReactContext(context: ReactApplicationContext) {
+        reactAppContext = context
+        appContextRef = context.applicationContext
+    }
+
+    private fun emitCompletedCallsChanged() {
+        val ctx = reactAppContext ?: return
+        try {
+            if (ctx.hasActiveReactInstance()) {
+                ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    .emit("CallerIdCompletedCallsChanged", null)
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     fun notePendingOutgoingDial(rawNumber: String) {
         val cleaned = rawNumber.trim()
         if (cleaned.isNotEmpty()) {
-            pendingOutgoingNumber = cleaned
-            pendingOutgoingAtMs = System.currentTimeMillis()
+            synchronized(stateLock) {
+                pendingOutgoingNumber = cleaned
+                pendingOutgoingAtMs = System.currentTimeMillis()
+            }
         }
     }
 
     fun peekRecentOutgoingNumber(): String? {
-        if (pendingOutgoingNumber.isEmpty()) {
-            return null
+        synchronized(stateLock) {
+            if (pendingOutgoingNumber.isEmpty()) {
+                return null
+            }
+            val age = System.currentTimeMillis() - pendingOutgoingAtMs
+            return if (age in 0L..35_000L) pendingOutgoingNumber else null
         }
-        val age = System.currentTimeMillis() - pendingOutgoingAtMs
-        return if (age in 0L..25_000L) pendingOutgoingNumber else null
     }
 
-    fun hasActiveVendor(): Boolean = activeVendor != null
+    fun hasActiveVendor(): Boolean {
+        synchronized(stateLock) {
+            return activeVendor != null
+        }
+    }
 
     fun normalizePhoneToInt64(rawPhone: String): String {
         val digitsOnly = rawPhone.replace(Regex("\\\\D"), "")
@@ -266,7 +324,6 @@ object CallerIdOverlayManager {
                             category = optCleanString(obj, "category"),
                             location = optCleanString(obj, "location"),
                             memoryTag = optCleanString(obj, "memoryTag"),
-                            gstin = optCleanString(obj, "gstin"),
                             lastNoteSnippet = optCleanString(obj, "lastNoteSnippet"),
                             lastCallSummary = optCleanString(obj, "lastCallSummary"),
                             phoneDisplay = phoneDisplay,
@@ -291,7 +348,7 @@ object CallerIdOverlayManager {
                 )
                 val cursor = db.rawQuery(
                     """
-                    SELECT v.id, v.name, v.company_name, v.category, v.location, v.memory_tag, v.gstin, v.last_note_snippet, v.phone_raw, v.phone_int64
+                    SELECT v.id, v.name, v.company_name, v.category, v.location, v.memory_tag, v.last_note_snippet, v.phone_raw, v.phone_int64
                     FROM vendors v
                     WHERE v.deleted_at IS NULL
                       AND (
@@ -304,7 +361,7 @@ object CallerIdOverlayManager {
                 )
                 cursor.use { c ->
                     if (c.moveToFirst()) {
-                        val int64Val = c.getString(9) ?: normalizedInt64
+                        val int64Val = c.getString(8) ?: normalizedInt64
                         return MatchedVendor(
                             id = c.getString(0) ?: "",
                             name = c.getString(1) ?: "Vendor",
@@ -312,10 +369,9 @@ object CallerIdOverlayManager {
                             category = c.getString(3) ?: "",
                             location = c.getString(4) ?: "",
                             memoryTag = c.getString(5) ?: "",
-                            gstin = c.getString(6) ?: "",
-                            lastNoteSnippet = c.getString(7) ?: "",
+                            lastNoteSnippet = c.getString(6) ?: "",
                             lastCallSummary = "",
-                            phoneDisplay = c.getString(8) ?: rawNumber,
+                            phoneDisplay = c.getString(7) ?: rawNumber,
                             phoneInt64 = int64Val,
                             last10Digits = extractLast10Digits(int64Val)
                         )
@@ -333,6 +389,24 @@ object CallerIdOverlayManager {
         return null
     }
 
+    fun handleNumberDetected(
+        context: Context,
+        rawNumber: String,
+        direction: String,
+        alreadyOffhook: Boolean = false
+    ) {
+        val appContext = context.applicationContext
+        ioExecutor.execute {
+            val matched = findMatchedVendor(appContext, rawNumber) ?: return@execute
+            onCallStarted(
+                appContext,
+                matched,
+                direction = direction,
+                alreadyOffhook = alreadyOffhook
+            )
+        }
+    }
+
     fun onCallStarted(
         context: Context,
         vendor: MatchedVendor,
@@ -340,7 +414,10 @@ object CallerIdOverlayManager {
         alreadyOffhook: Boolean = false
     ) {
         val appContext = context.applicationContext
-        mainHandler.post {
+        var previousSnapshot: CompletedCallSnapshot? = null
+        var displayDirection = direction
+
+        synchronized(stateLock) {
             val nowMs = System.currentTimeMillis()
             val sameCallInFlight =
                 activeVendor?.id == vendor.id &&
@@ -351,37 +428,60 @@ object CallerIdOverlayManager {
                     activeWasAnswered = true
                     activeOffhookAtMs = nowMs
                 }
-                if (overlayView == null) {
-                    showOverlayInternal(appContext, vendor, activeCallDirection)
+                displayDirection = activeCallDirection
+            } else {
+                activeVendor?.let { prevVendor ->
+                    if (activeOsCallKey.isNotEmpty()) {
+                        previousSnapshot = CompletedCallSnapshot(
+                            vendor = prevVendor,
+                            direction = activeCallDirection,
+                            startedAtMs = activeCallStartedAtMs,
+                            offhookAtMs = activeOffhookAtMs,
+                            wasAnswered = activeWasAnswered
+                        )
+                    }
                 }
-                return@post
+
+                activeVendor = vendor
+                activeCallDirection = direction
+                activeCallStartedAtMs = nowMs
+                activeWasAnswered = alreadyOffhook
+                activeOffhookAtMs = if (alreadyOffhook) nowMs else 0L
+                activeOsCallKey = "sm_${'$'}{vendor.id}_${'$'}{nowMs}"
+                pendingOutgoingNumber = ""
             }
+        }
 
-            if (activeVendor != null) {
-                persistCompletedCallIfNeeded(appContext)
-            }
+        previousSnapshot?.let { snapshot ->
+            schedulePostCallReconciliation(appContext, snapshot)
+        }
 
-            activeVendor = vendor
-            activeCallDirection = direction
-            activeCallStartedAtMs = nowMs
-            activeWasAnswered = alreadyOffhook
-            activeOffhookAtMs = if (alreadyOffhook) nowMs else 0L
-            activeOsCallKey = "android_${'$'}{vendor.id}_${'$'}{nowMs}"
-            pendingOutgoingNumber = ""
-
-            showOverlayInternal(appContext, vendor, direction)
+        mainHandler.post {
+            showOverlayInternal(appContext, vendor, displayDirection)
         }
     }
 
     fun onCallOffhook(context: Context) {
         val appContext = context.applicationContext
-        mainHandler.post {
-            if (activeVendor != null && !activeWasAnswered) {
+        var vendorToEnsure: MatchedVendor? = null
+        var directionToEnsure = "incoming"
+
+        synchronized(stateLock) {
+            val current = activeVendor
+            if (current != null && !activeWasAnswered) {
                 activeWasAnswered = true
                 activeOffhookAtMs = System.currentTimeMillis()
-            } else if (activeVendor != null && overlayView == null) {
-                activeVendor?.let { v ->
-                    showOverlayInternal(appContext, v, activeCallDirection)
+            }
+            if (current != null) {
+                vendorToEnsure = current
+                directionToEnsure = activeCallDirection
+            }
+        }
+
+        vendorToEnsure?.let { vendor ->
+            mainHandler.post {
+                if (overlayView == null) {
+                    showOverlayInternal(appContext, vendor, directionToEnsure)
                 }
             }
         }
@@ -389,80 +489,561 @@ object CallerIdOverlayManager {
 
     fun onCallIdle(context: Context) {
         val appContext = context.applicationContext
-        mainHandler.post {
-            dismissOverlayInternal()
-            persistCompletedCallIfNeeded(appContext)
+        appContextRef = appContext
+        val snapshot = synchronized(stateLock) {
+            val current = activeVendor
+            val snap = if (current != null && activeOsCallKey.isNotEmpty()) {
+                CompletedCallSnapshot(
+                    vendor = current,
+                    direction = activeCallDirection,
+                    startedAtMs = activeCallStartedAtMs,
+                    offhookAtMs = activeOffhookAtMs,
+                    wasAnswered = activeWasAnswered
+                )
+            } else {
+                null
+            }
+            activeVendor = null
+            activeOsCallKey = ""
+            activeWasAnswered = false
+            activeOffhookAtMs = 0L
             pendingOutgoingNumber = ""
+            snap
         }
-    }
 
-    fun dismissOverlay() {
         mainHandler.post {
-            dismissOverlayInternal()
+            dismissOverlayInternal(appContext)
+        }
+
+        if (snapshot != null) {
+            schedulePostCallReconciliation(appContext, snapshot)
+        } else if (hasReadCallLogPermission(appContext)) {
+            ioExecutor.execute {
+                val added = reconcileRecentCallLogsNow(appContext)
+                if (added > 0) {
+                    emitCompletedCallsChanged()
+                }
+            }
         }
     }
 
-    private fun dismissOverlayInternal() {
-        val current = overlayView ?: return
-        try {
-            windowManager?.removeViewImmediate(current)
-        } catch (_: Exception) {
+    fun dismissOverlay(context: Context? = null) {
+        val targetContext = context?.applicationContext ?: appContextRef
+        mainHandler.post {
+            dismissOverlayInternal(targetContext)
         }
-        overlayView = null
-        overlayParams = null
     }
 
-    private fun persistCompletedCallIfNeeded(appContext: Context) {
-        val vendor = activeVendor ?: return
-        val osCallKey = activeOsCallKey
-        if (osCallKey.isEmpty()) {
+    private fun dismissOverlayInternal(context: Context? = appContextRef) {
+        val current = overlayView
+        if (current != null) {
+            try {
+                windowManager?.removeViewImmediate(current)
+            } catch (_: Exception) {
+            }
+            overlayView = null
+            overlayParams = null
+        }
+        if (context != null) {
+            dismissFallbackNotification(context)
+        }
+    }
+
+    private fun ensureFallbackNotificationChannel(nm: NotificationManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val existing = nm.getNotificationChannel(CALLER_NOTIFICATION_CHANNEL_ID)
+            if (existing == null) {
+                val channel = NotificationChannel(
+                    CALLER_NOTIFICATION_CHANNEL_ID,
+                    "Caller ID Alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Displays vendor identity during incoming and outgoing calls."
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    enableVibration(false)
+                    setSound(null, null)
+                }
+                nm.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    private fun showHeadsUpFallbackNotification(
+        context: Context,
+        vendor: MatchedVendor,
+        direction: String
+    ) {
+        val appContext = context.applicationContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
             return
         }
 
+        val nm =
+            appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+        ensureFallbackNotificationChannel(nm)
+
+        val deepLinkIntent = if (vendor.id.isNotBlank()) {
+            Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("plamani://vendor/${'$'}{vendor.id}"),
+                appContext,
+                MainActivity::class.java
+            )
+        } else {
+            Intent(appContext, MainActivity::class.java)
+        }.apply {
+            flags =
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+
+        val contentPendingIntent = PendingIntent.getActivity(
+            appContext,
+            CALLER_NOTIFICATION_ID,
+            deepLinkIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val callTypeLabel = if (direction == "outgoing") "Outgoing Call" else "Incoming Call"
+        val subtitleParts = listOf(vendor.company, vendor.category, vendor.location, vendor.memoryTag)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(vendor.name, ignoreCase = true) }
+            .distinct()
+        val phoneText = vendor.phoneDisplay.ifBlank { vendor.phoneInt64 }
+        val cleanNote = vendor.lastNoteSnippet.trim().takeUnless {
+            it.equals("null", ignoreCase = true)
+        } ?: ""
+
+        val summaryLine = if (subtitleParts.isNotEmpty()) {
+            subtitleParts.joinToString(" • ")
+        } else {
+            phoneText
+        }
+
+        val bodyLines = mutableListOf<String>()
+        if (subtitleParts.isNotEmpty()) {
+            bodyLines.add(subtitleParts.joinToString(" • "))
+        }
+        if (phoneText.isNotBlank()) {
+            bodyLines.add(phoneText)
+        }
+        if (cleanNote.isNotBlank()) {
+            bodyLines.add("Note: ${'$'}cleanNote")
+        }
+
+        val smallIconRes = appContext.applicationInfo.icon.takeIf { it != 0 }
+            ?: android.R.drawable.sym_call_incoming
+
+        val notification = NotificationCompat.Builder(appContext, CALLER_NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(smallIconRes)
+            .setContentTitle("${'$'}callTypeLabel • ${'$'}{vendor.name}")
+            .setContentText(summaryLine)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyLines.joinToString("\\n")))
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(0)
+            .setOngoing(true)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent)
+            .build()
+
+        try {
+            nm.notify(CALLER_NOTIFICATION_ID, notification)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun dismissFallbackNotification(context: Context) {
+        try {
+            val nm =
+                context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(CALLER_NOTIFICATION_ID)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hasReadCallLogPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun formatIsoUtc(timestampMs: Long): String {
+        val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return isoFormat.format(Date(timestampMs))
+    }
+
+    private fun appendCompletedCallLocked(
+        appContext: Context,
+        osCallKey: String,
+        vendorId: String,
+        phoneInt64: String,
+        direction: String,
+        durationSeconds: Int,
+        calledAtMs: Long,
+        fallbackWindowKey: String? = null
+    ): Boolean {
+        val prefs = appContext.getSharedPreferences(
+            CallerIdModule.PREFS_NAME,
+            Context.MODE_PRIVATE
+        )
+
+        val recordedKeysArr = parseJsonArraySafe(
+            prefs.getString(CallerIdModule.KEY_RECORDED_CALL_KEYS, "[]")
+        )
+        val recordedKeys = linkedSetOf<String>()
+        for (i in 0 until recordedKeysArr.length()) {
+            val k = recordedKeysArr.optString(i, "")
+            if (k.isNotEmpty()) {
+                recordedKeys.add(k)
+            }
+        }
+        if (recordedKeys.contains(osCallKey)) {
+            return false
+        }
+
+        val completedArr = parseJsonArraySafe(
+            prefs.getString(CallerIdModule.KEY_COMPLETED_CALLS, "[]")
+        )
+        for (i in 0 until completedArr.length()) {
+            val obj = completedArr.optJSONObject(i) ?: continue
+            if (obj.optString("osCallKey", "") == osCallKey) {
+                return false
+            }
+        }
+
+        val entry = JSONObject().apply {
+            put("osCallKey", osCallKey)
+            put("vendorId", vendorId)
+            put("phoneInt64", phoneInt64)
+            put("direction", direction)
+            put("durationSeconds", durationSeconds.coerceAtLeast(0))
+            put("calledAt", formatIsoUtc(calledAtMs))
+        }
+        completedArr.put(entry)
+
+        recordedKeys.add(osCallKey)
+        val trimmedKeys = recordedKeys.toList().takeLast(150)
+        val newKeysArr = JSONArray().apply {
+            trimmedKeys.forEach { put(it) }
+        }
+
+        val editor = prefs.edit()
+            .putString(CallerIdModule.KEY_COMPLETED_CALLS, completedArr.toString())
+            .putString(CallerIdModule.KEY_RECORDED_CALL_KEYS, newKeysArr.toString())
+
+        if (fallbackWindowKey != null) {
+            val windowsArr = parseJsonArraySafe(
+                prefs.getString(CallerIdModule.KEY_FALLBACK_CALL_WINDOWS, "[]")
+            )
+            val windows = linkedSetOf<String>()
+            for (i in 0 until windowsArr.length()) {
+                val w = windowsArr.optString(i, "")
+                if (w.isNotEmpty()) {
+                    windows.add(w)
+                }
+            }
+            windows.add(fallbackWindowKey)
+            val newWinArr = JSONArray().apply {
+                windows.toList().takeLast(80).forEach { put(it) }
+            }
+            editor.putString(CallerIdModule.KEY_FALLBACK_CALL_WINDOWS, newWinArr.toString())
+        }
+
+        editor.apply()
+        return true
+    }
+
+    private fun parseJsonArraySafe(raw: String?): JSONArray {
+        if (raw.isNullOrBlank()) {
+            return JSONArray()
+        }
+        return try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            JSONArray()
+        }
+    }
+
+    private fun buildFallbackWindowKey(vendorId: String, timestampMs: Long): String {
+        val bucket = timestampMs / 15_000L
+        return "${'$'}vendorId:${'$'}bucket"
+    }
+
+    private fun hasMatchingFallbackWindow(
+        windows: Set<String>,
+        vendorId: String,
+        timestampMs: Long
+    ): Boolean {
+        val bucket = timestampMs / 15_000L
+        return windows.contains("${'$'}vendorId:${'$'}{bucket - 1}") ||
+            windows.contains("${'$'}vendorId:${'$'}bucket") ||
+            windows.contains("${'$'}vendorId:${'$'}{bucket + 1}")
+    }
+
+    fun initializeCallLogWatermarkIfNeeded(context: Context) {
+        val appContext = context.applicationContext
+        synchronized(prefsLock) {
+            val prefs = appContext.getSharedPreferences(
+                CallerIdModule.PREFS_NAME,
+                Context.MODE_PRIVATE
+            )
+            val current = prefs.getLong(CallerIdModule.KEY_LAST_SYNCED_CALL_DATE_MS, 0L)
+            if (current <= 0L) {
+                prefs.edit()
+                    .putLong(CallerIdModule.KEY_LAST_SYNCED_CALL_DATE_MS, System.currentTimeMillis())
+                    .apply()
+            }
+        }
+    }
+
+    fun consumeCompletedCallsJson(context: Context): String {
+        val appContext = context.applicationContext
+        synchronized(prefsLock) {
+            if (hasReadCallLogPermission(appContext)) {
+                reconcileRecentCallLogsLocked(appContext)
+            }
+            val prefs = appContext.getSharedPreferences(
+                CallerIdModule.PREFS_NAME,
+                Context.MODE_PRIVATE
+            )
+            val raw = prefs.getString(CallerIdModule.KEY_COMPLETED_CALLS, "[]") ?: "[]"
+            if (raw != "[]") {
+                prefs.edit().putString(CallerIdModule.KEY_COMPLETED_CALLS, "[]").apply()
+            }
+            return raw
+        }
+    }
+
+    fun reconcileRecentCallLogsNow(context: Context): Int {
+        val appContext = context.applicationContext
+        if (!hasReadCallLogPermission(appContext)) {
+            return 0
+        }
+
+        synchronized(prefsLock) {
+            return reconcileRecentCallLogsLocked(appContext)
+        }
+    }
+
+    private fun reconcileRecentCallLogsLocked(appContext: Context): Int {
+        val prefs = appContext.getSharedPreferences(
+            CallerIdModule.PREFS_NAME,
+            Context.MODE_PRIVATE
+        )
+        val lastSyncedMs = prefs.getLong(CallerIdModule.KEY_LAST_SYNCED_CALL_DATE_MS, 0L)
+        if (lastSyncedMs <= 0L) {
+            prefs.edit()
+                .putLong(CallerIdModule.KEY_LAST_SYNCED_CALL_DATE_MS, System.currentTimeMillis())
+                .apply()
+            return 0
+        }
+
+        val querySinceMs = (lastSyncedMs - 15_000L).coerceAtLeast(0L)
+        val windowsArr = parseJsonArraySafe(
+            prefs.getString(CallerIdModule.KEY_FALLBACK_CALL_WINDOWS, "[]")
+        )
+        val fallbackWindows = hashSetOf<String>()
+        for (i in 0 until windowsArr.length()) {
+            val w = windowsArr.optString(i, "")
+            if (w.isNotEmpty()) {
+                fallbackWindows.add(w)
+            }
+        }
+
+        var addedCount = 0
+        var latestSeenDateMs = lastSyncedMs
+
+        try {
+            val cursor = appContext.contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                arrayOf(
+                    CallLog.Calls._ID,
+                    CallLog.Calls.NUMBER,
+                    CallLog.Calls.TYPE,
+                    CallLog.Calls.DURATION,
+                    CallLog.Calls.DATE
+                ),
+                "${'$'}{CallLog.Calls.DATE} >= ?",
+                arrayOf(querySinceMs.toString()),
+                "${'$'}{CallLog.Calls.DATE} ASC"
+            )
+
+            cursor?.use { c ->
+                while (c.moveToNext()) {
+                    val rowId = c.getLong(0)
+                    val number = c.getString(1) ?: ""
+                    val callType = c.getInt(2)
+                    val durationSec = c.getInt(3).coerceAtLeast(0)
+                    val dateMs = c.getLong(4)
+
+                    if (dateMs > latestSeenDateMs) {
+                        latestSeenDateMs = dateMs
+                    }
+
+                    if (number.isBlank()) {
+                        continue
+                    }
+
+                    val direction = when (callType) {
+                        CallLog.Calls.INCOMING_TYPE -> "incoming"
+                        CallLog.Calls.OUTGOING_TYPE -> "outgoing"
+                        CallLog.Calls.MISSED_TYPE,
+                        CallLog.Calls.REJECTED_TYPE,
+                        CallLog.Calls.BLOCKED_TYPE -> "missed"
+                        else -> continue
+                    }
+
+                    val vendor = findMatchedVendor(appContext, number) ?: continue
+                    if (vendor.id.isBlank()) {
+                        continue
+                    }
+
+                    if (hasMatchingFallbackWindow(fallbackWindows, vendor.id, dateMs)) {
+                        continue
+                    }
+
+                    val osKey = "os_cl_${'$'}{rowId}_${'$'}{dateMs}"
+                    val inserted = appendCompletedCallLocked(
+                        appContext = appContext,
+                        osCallKey = osKey,
+                        vendorId = vendor.id,
+                        phoneInt64 = vendor.phoneInt64,
+                        direction = direction,
+                        durationSeconds = if (direction == "missed") 0 else durationSec,
+                        calledAtMs = dateMs
+                    )
+                    if (inserted) {
+                        addedCount += 1
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        if (latestSeenDateMs > lastSyncedMs) {
+            prefs.edit()
+                .putLong(CallerIdModule.KEY_LAST_SYNCED_CALL_DATE_MS, latestSeenDateMs)
+                .apply()
+        }
+
+        return addedCount
+    }
+
+    private fun hasRecordedVendorCallNear(
+        appContext: Context,
+        vendorId: String,
+        startedAtMs: Long
+    ): Boolean {
+        synchronized(prefsLock) {
+            val prefs = appContext.getSharedPreferences(
+                CallerIdModule.PREFS_NAME,
+                Context.MODE_PRIVATE
+            )
+            val arr = parseJsonArraySafe(
+                prefs.getString(CallerIdModule.KEY_COMPLETED_CALLS, "[]")
+            )
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("vendorId", "") == vendorId) {
+                    val key = obj.optString("osCallKey", "")
+                    if (key.startsWith("os_cl_")) {
+                        val parts = key.split("_")
+                        val dateMs = parts.lastOrNull()?.toLongOrNull() ?: 0L
+                        if (abs(dateMs - startedAtMs) <= 25_000L) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun schedulePostCallReconciliation(
+        appContext: Context,
+        snapshot: CompletedCallSnapshot
+    ) {
+        pendingIdleReconcileTask?.let { mainHandler.removeCallbacks(it) }
+
+        if (!hasReadCallLogPermission(appContext)) {
+            ioExecutor.execute {
+                persistFallbackSnapshot(appContext, snapshot)
+                emitCompletedCallsChanged()
+            }
+            return
+        }
+
+        val firstCheck = Runnable {
+            ioExecutor.execute {
+                val added = reconcileRecentCallLogsNow(appContext)
+                if (hasRecordedVendorCallNear(appContext, snapshot.vendor.id, snapshot.startedAtMs)) {
+                    emitCompletedCallsChanged()
+                    return@execute
+                }
+
+                // OEMs such as Vivo / Xiaomi / Oppo can delay writing CallLog.Calls by 1-2.5s.
+                mainHandler.postDelayed({
+                    ioExecutor.execute {
+                        reconcileRecentCallLogsNow(appContext)
+                        if (!hasRecordedVendorCallNear(appContext, snapshot.vendor.id, snapshot.startedAtMs)) {
+                            persistFallbackSnapshot(appContext, snapshot)
+                        }
+                        emitCompletedCallsChanged()
+                    }
+                }, 1_600L)
+
+                if (added > 0) {
+                    emitCompletedCallsChanged()
+                }
+            }
+        }
+
+        pendingIdleReconcileTask = firstCheck
+        mainHandler.postDelayed(firstCheck, 900L)
+    }
+
+    private fun persistFallbackSnapshot(
+        appContext: Context,
+        snapshot: CompletedCallSnapshot
+    ) {
         val nowMs = System.currentTimeMillis()
-        val durationSeconds = if (activeWasAnswered && activeOffhookAtMs > 0L) {
-            ((nowMs - activeOffhookAtMs) / 1000L).toInt().coerceAtLeast(1)
+        val durationSeconds = if (snapshot.wasAnswered && snapshot.offhookAtMs > 0L) {
+            ((nowMs - snapshot.offhookAtMs) / 1000L).toInt().coerceAtLeast(1)
         } else {
             0
         }
 
         val finalDirection = when {
-            activeCallDirection == "outgoing" -> "outgoing"
-            activeWasAnswered -> "incoming"
+            snapshot.direction == "outgoing" -> "outgoing"
+            snapshot.wasAnswered -> "incoming"
             else -> "missed"
         }
 
-        val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-        val calledAtIso = isoFormat.format(Date(activeCallStartedAtMs))
+        val osCallKey = "sm_${'$'}{snapshot.vendor.id}_${'$'}{snapshot.startedAtMs}"
+        val fallbackWindowKey = buildFallbackWindowKey(snapshot.vendor.id, snapshot.startedAtMs)
 
-        activeVendor = null
-        activeOsCallKey = ""
-        activeWasAnswered = false
-        activeOffhookAtMs = 0L
-
-        val prefs = appContext.getSharedPreferences(
-            CallerIdModule.PREFS_NAME,
-            Context.MODE_PRIVATE
-        )
-        val existingRaw = prefs.getString(CallerIdModule.KEY_COMPLETED_CALLS, "[]") ?: "[]"
-        val arr = try {
-            JSONArray(existingRaw)
-        } catch (_: Exception) {
-            JSONArray()
+        synchronized(prefsLock) {
+            appendCompletedCallLocked(
+                appContext = appContext,
+                osCallKey = osCallKey,
+                vendorId = snapshot.vendor.id,
+                phoneInt64 = snapshot.vendor.phoneInt64,
+                direction = finalDirection,
+                durationSeconds = durationSeconds,
+                calledAtMs = snapshot.startedAtMs,
+                fallbackWindowKey = fallbackWindowKey
+            )
         }
-
-        val entry = JSONObject().apply {
-            put("osCallKey", osCallKey)
-            put("vendorId", vendor.id)
-            put("phoneInt64", vendor.phoneInt64)
-            put("direction", finalDirection)
-            put("durationSeconds", durationSeconds)
-            put("calledAt", calledAtIso)
-        }
-        arr.put(entry)
-        prefs.edit().putString(CallerIdModule.KEY_COMPLETED_CALLS, arr.toString()).apply()
     }
 
     private fun dp(context: Context, value: Int): Int {
@@ -484,13 +1065,20 @@ object CallerIdOverlayManager {
 
     @Suppress("DEPRECATION")
     private fun showOverlayInternal(context: Context, vendor: MatchedVendor, direction: String) {
-        if (!Settings.canDrawOverlays(context)) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        dismissOverlayInternal(appContext)
+
+        if (!Settings.canDrawOverlays(appContext)) {
+            showHeadsUpFallbackNotification(appContext, vendor, direction)
             return
         }
 
-        dismissOverlayInternal()
-
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (wm == null) {
+            showHeadsUpFallbackNotification(appContext, vendor, direction)
+            return
+        }
         windowManager = wm
 
         val outerWrapper = FrameLayout(context).apply {
@@ -624,7 +1212,7 @@ object CallerIdOverlayManager {
             gravity = Gravity.CENTER
             background = closeBg
             setOnClickListener {
-                dismissOverlayInternal()
+                dismissOverlayInternal(appContext)
             }
         }
         headerRow.addView(closeButton, LinearLayout.LayoutParams(dp(context, 30), dp(context, 30)))
@@ -636,7 +1224,7 @@ object CallerIdOverlayManager {
             setPadding(dp(context, 16), dp(context, 14), dp(context, 16), dp(context, 16))
             if (vendor.id.isNotBlank()) {
                 setOnClickListener {
-                    dismissOverlayInternal()
+                    dismissOverlayInternal(appContext)
                     val launchIntent = Intent(context, MainActivity::class.java).apply {
                         flags =
                             Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -715,29 +1303,6 @@ object CallerIdOverlayManager {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         }
         phoneMetaRow.addView(phoneView)
-
-        if (vendor.gstin.isNotBlank()) {
-            val gstinBg = GradientDrawable().apply {
-                setColor(Color.parseColor("#1E293B"))
-                cornerRadius = dp(context, 6).toFloat()
-            }
-            val gstinPill = TextView(context).apply {
-                text = "GSTIN: ${'$'}{vendor.gstin}"
-                setTextColor(Color.parseColor("#94A3B8"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                background = gstinBg
-                setPadding(dp(context, 6), dp(context, 2), dp(context, 6), dp(context, 2))
-            }
-            phoneMetaRow.addView(
-                gstinPill,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginStart = dp(context, 8)
-                }
-            )
-        }
 
         infoColumn.addView(
             phoneMetaRow,
@@ -862,9 +1427,21 @@ object CallerIdOverlayManager {
             wm.addView(outerWrapper, params)
             overlayView = outerWrapper
             overlayParams = params
+            mainHandler.postDelayed({
+                if (overlayView === outerWrapper &&
+                    (!outerWrapper.isAttachedToWindow ||
+                        outerWrapper.windowVisibility != View.VISIBLE ||
+                        outerWrapper.width == 0 ||
+                        outerWrapper.height == 0)
+                ) {
+                    dismissOverlayInternal(appContext)
+                    showHeadsUpFallbackNotification(appContext, vendor, direction)
+                }
+            }, 250L)
         } catch (_: Exception) {
             overlayView = null
             overlayParams = null
+            showHeadsUpFallbackNotification(appContext, vendor, direction)
         }
     }
 }
@@ -879,15 +1456,16 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.provider.CallLog
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
-import java.util.concurrent.Executors
 
 class CallStateReceiver : BroadcastReceiver() {
 
     companion object {
-        private val ioExecutor = Executors.newSingleThreadExecutor()
+        private val mainHandler = Handler(Looper.getMainLooper())
     }
 
     @Suppress("DEPRECATION")
@@ -899,7 +1477,7 @@ class CallStateReceiver : BroadcastReceiver() {
             val outgoingNumber = intent.getStringExtra(Intent.EXTRA_PHONE_NUMBER) ?: return
             CallerIdOverlayManager.notePendingOutgoingDial(outgoingNumber)
             val pendingResult = goAsync()
-            ioExecutor.execute {
+            CallerIdOverlayManager.ioExecutor.execute {
                 try {
                     val vendor = CallerIdOverlayManager.findMatchedVendor(appContext, outgoingNumber)
                     if (vendor != null) {
@@ -925,7 +1503,7 @@ class CallStateReceiver : BroadcastReceiver() {
                 TelephonyManager.EXTRA_STATE_RINGING -> {
                     val candidate = extraNumber?.takeIf { it.isNotBlank() } ?: return
                     val pendingResult = goAsync()
-                    ioExecutor.execute {
+                    CallerIdOverlayManager.ioExecutor.execute {
                         try {
                             val vendor = CallerIdOverlayManager.findMatchedVendor(appContext, candidate)
                             if (vendor != null) {
@@ -943,29 +1521,55 @@ class CallStateReceiver : BroadcastReceiver() {
                 }
 
                 TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                    CallerIdOverlayManager.onCallOffhook(appContext)
-                    if (!CallerIdOverlayManager.hasActiveVendor()) {
-                        val pendingResult = goAsync()
-                        ioExecutor.execute {
-                            try {
-                                val candidate =
-                                    extraNumber?.takeIf { it.isNotBlank() }
-                                        ?: CallerIdOverlayManager.peekRecentOutgoingNumber()
-                                        ?: queryRecentCallLogNumber(appContext)
-                                if (!candidate.isNullOrBlank()) {
-                                    val vendor = CallerIdOverlayManager.findMatchedVendor(appContext, candidate)
-                                    if (vendor != null) {
-                                        CallerIdOverlayManager.onCallStarted(
-                                            appContext,
-                                            vendor,
-                                            direction = "outgoing",
-                                            alreadyOffhook = true
-                                        )
+                    val pendingResult = goAsync()
+                    CallerIdOverlayManager.ioExecutor.execute {
+                        try {
+                            if (CallerIdOverlayManager.hasActiveVendor()) {
+                                CallerIdOverlayManager.onCallOffhook(appContext)
+                                return@execute
+                            }
+
+                            val candidate = resolveOutgoingCandidate(appContext, extraNumber)
+                            if (!candidate.isNullOrBlank()) {
+                                val vendor = CallerIdOverlayManager.findMatchedVendor(appContext, candidate)
+                                if (vendor != null) {
+                                    CallerIdOverlayManager.onCallStarted(
+                                        appContext,
+                                        vendor,
+                                        direction = "outgoing",
+                                        alreadyOffhook = true
+                                    )
+                                    return@execute
+                                }
+                            }
+
+                            // Retry once briefly on Android 9 / Vivo if outgoing dial log writes slowly.
+                            mainHandler.postDelayed({
+                                CallerIdOverlayManager.ioExecutor.execute {
+                                    if (CallerIdOverlayManager.hasActiveVendor()) {
+                                        CallerIdOverlayManager.onCallOffhook(appContext)
+                                        return@execute
+                                    }
+                                    val tm = appContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                                    if (tm?.callState != TelephonyManager.CALL_STATE_OFFHOOK) {
+                                        return@execute
+                                    }
+                                    val delayedCandidate = resolveOutgoingCandidate(appContext, extraNumber)
+                                    if (!delayedCandidate.isNullOrBlank()) {
+                                        val vendor = CallerIdOverlayManager.findMatchedVendor(appContext, delayedCandidate)
+                                        if (vendor != null) {
+                                            CallerIdOverlayManager.onCallStarted(
+                                                appContext,
+                                                vendor,
+                                                direction = "outgoing",
+                                                alreadyOffhook = true
+                                            )
+                                        }
                                     }
                                 }
-                            } finally {
-                                pendingResult.finish()
-                            }
+                            }, 450L)
+                        } finally {
+                            pendingResult.finish()
                         }
                     }
                 }
@@ -975,6 +1579,12 @@ class CallStateReceiver : BroadcastReceiver() {
                 }
             }
         }
+    }
+
+    private fun resolveOutgoingCandidate(context: Context, extraNumber: String?): String? {
+        return extraNumber?.takeIf { it.isNotBlank() }
+            ?: CallerIdOverlayManager.peekRecentOutgoingNumber()
+            ?: queryRecentCallLogNumber(context)
     }
 
     private fun queryRecentCallLogNumber(context: Context): String? {
@@ -996,7 +1606,7 @@ class CallStateReceiver : BroadcastReceiver() {
                 if (c.moveToFirst()) {
                     val number = c.getString(0)
                     val dateMs = c.getLong(1)
-                    if (System.currentTimeMillis() - dateMs <= 20_000L && !number.isNullOrBlank()) {
+                    if (System.currentTimeMillis() - dateMs <= 25_000L && !number.isNullOrBlank()) {
                         return number
                     }
                 }
@@ -1013,22 +1623,11 @@ class CallStateReceiver : BroadcastReceiver() {
 function buildVendorCallScreeningServiceKt(packageName: string): string {
   return `package ${packageName}.callerid
 
-import android.content.Context
-import android.content.Intent
 import android.os.Build
 import android.telecom.Call
 import android.telecom.CallScreeningService
-import android.telephony.PhoneStateListener
-import android.telephony.TelephonyCallback
-import android.telephony.TelephonyManager
-import java.util.concurrent.Executors
 
 class VendorCallScreeningService : CallScreeningService() {
-
-    private val ioExecutor = Executors.newSingleThreadExecutor()
-    private var telephonyCallback: TelephonyCallback? = null
-    @Suppress("DEPRECATION")
-    private var legacyPhoneStateListener: PhoneStateListener? = null
 
     override fun onScreenCall(callDetails: Call.Details) {
         // Always respond immediately so incoming/outgoing calls are never blocked or delayed.
@@ -1045,93 +1644,13 @@ class VendorCallScreeningService : CallScreeningService() {
             CallerIdOverlayManager.notePendingOutgoingDial(rawHandle)
         }
 
-        val appContext = applicationContext
-        ioExecutor.execute {
-            val matched = CallerIdOverlayManager.findMatchedVendor(appContext, rawHandle) ?: return@execute
-            val direction = if (isOutgoing) "outgoing" else "incoming"
-            CallerIdOverlayManager.onCallStarted(
-                appContext,
-                matched,
-                direction = direction,
-                alreadyOffhook = false
-            )
-            registerCallEndWatcher()
-        }
-    }
-
-    override fun onUnbind(intent: Intent?): Boolean {
-        unregisterCallEndWatcher()
-        return super.onUnbind(intent)
-    }
-
-    private fun registerCallEndWatcher() {
-        val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
-        unregisterCallEndWatcher()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
-                override fun onCallStateChanged(state: Int) {
-                    handlePhoneStateChange(state)
-                }
-            }
-            try {
-                tm.registerTelephonyCallback(mainExecutor, callback)
-                telephonyCallback = callback
-            } catch (_: SecurityException) {
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            val listener = object : PhoneStateListener() {
-                @Deprecated("Deprecated in Java")
-                override fun onCallStateChanged(state: Int, phoneNumber: String?) {
-                    handlePhoneStateChange(state)
-                }
-            }
-            @Suppress("DEPRECATION")
-            try {
-                tm.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
-                legacyPhoneStateListener = listener
-            } catch (_: SecurityException) {
-            }
-        }
-    }
-
-    private fun unregisterCallEndWatcher() {
-        val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            telephonyCallback?.let { cb ->
-                try {
-                    tm.unregisterTelephonyCallback(cb)
-                } catch (_: Exception) {
-                }
-            }
-            telephonyCallback = null
-        } else {
-            @Suppress("DEPRECATION")
-            legacyPhoneStateListener?.let { listener ->
-                try {
-                    tm.listen(listener, PhoneStateListener.LISTEN_NONE)
-                } catch (_: Exception) {
-                }
-            }
-            legacyPhoneStateListener = null
-        }
-    }
-
-    private fun handlePhoneStateChange(state: Int) {
-        when (state) {
-            TelephonyManager.CALL_STATE_OFFHOOK -> CallerIdOverlayManager.onCallOffhook(applicationContext)
-            TelephonyManager.CALL_STATE_IDLE -> {
-                unregisterCallEndWatcher()
-                CallerIdOverlayManager.onCallIdle(applicationContext)
-            }
-        }
-    }
-
-    override fun onDestroy() {
-        unregisterCallEndWatcher()
-        ioExecutor.shutdownNow()
-        super.onDestroy()
+        val direction = if (isOutgoing) "outgoing" else "incoming"
+        CallerIdOverlayManager.handleNumberDetected(
+            applicationContext,
+            rawNumber = rawHandle,
+            direction = direction,
+            alreadyOffhook = false
+        )
     }
 }
 `;
@@ -1148,6 +1667,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -1168,10 +1688,15 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
         const val PREFS_VENDOR_DIR = "vendor_caller_id_prefs"
         const val KEY_DIRECTORY = "caller_directory_snapshot"
         const val KEY_COMPLETED_CALLS = "pending_completed_calls"
+        const val KEY_RECORDED_CALL_KEYS = "recorded_call_keys"
+        const val KEY_FALLBACK_CALL_WINDOWS = "fallback_call_windows"
+        const val KEY_LAST_SYNCED_CALL_DATE_MS = "last_synced_call_date_ms"
+
         private const val REQ_CALL_SCREENING_ROLE = 4101
         private const val REQ_OVERLAY_PERMISSION = 4102
         private const val REQ_CALL_PHONE = 4103
         private const val REQ_PHONE_PERMISSIONS = 4104
+        private const val REQ_RUNTIME_PERMISSIONS = 4105
     }
 
     private var rolePromise: Promise? = null
@@ -1201,12 +1726,17 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
 
     init {
         reactContext.addActivityEventListener(activityEventListener)
+        CallerIdOverlayManager.attachReactContext(reactContext)
     }
 
     override fun getName(): String = "CallerIdModule"
 
+    private fun isCallScreeningRoleSupported(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+    }
+
     private fun isCallScreeningRoleHeld(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        if (!isCallScreeningRoleSupported()) {
             return false
         }
         val roleManager =
@@ -1215,54 +1745,98 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
         return roleManager.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)
     }
 
-    private fun hasRequiredPhonePermissions(): Boolean {
-        val readPhoneState =
-            ContextCompat.checkSelfPermission(
-                reactApplicationContext,
-                Manifest.permission.READ_PHONE_STATE
-            ) == PackageManager.PERMISSION_GRANTED
-        val readCallLog =
-            ContextCompat.checkSelfPermission(
-                reactApplicationContext,
+    private fun hasPermission(permission: String): Boolean {
+        return ContextCompat.checkSelfPermission(
+            reactApplicationContext,
+            permission
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun getRequiredPhonePermissionNames(): Array<String> {
+        return if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            arrayOf(
+                Manifest.permission.READ_PHONE_STATE,
+                Manifest.permission.READ_CALL_LOG,
+                Manifest.permission.PROCESS_OUTGOING_CALLS
+            )
+        } else {
+            arrayOf(
+                Manifest.permission.READ_PHONE_STATE,
                 Manifest.permission.READ_CALL_LOG
-            ) == PackageManager.PERMISSION_GRANTED
-        return readPhoneState && readCallLog
-    }
-
-    @ReactMethod
-    fun getStatus(promise: Promise) {
-        val result = Arguments.createMap().apply {
-            putBoolean("hasCallScreeningRole", isCallScreeningRoleHeld())
-            putBoolean("hasOverlayPermission", Settings.canDrawOverlays(reactApplicationContext))
-            putBoolean("hasPhonePermissions", hasRequiredPhonePermissions())
-            putBoolean("callDirectoryEnabled", false)
+            )
         }
-        promise.resolve(result)
     }
 
-    @ReactMethod
-    fun requestPhonePermissions(promise: Promise) {
-        if (hasRequiredPhonePermissions()) {
-            promise.resolve(true)
+    private fun hasRequiredPhonePermissions(): Boolean {
+        return hasPermission(Manifest.permission.READ_PHONE_STATE) &&
+            hasPermission(Manifest.permission.READ_CALL_LOG) &&
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ||
+                hasPermission(Manifest.permission.PROCESS_OUTGOING_CALLS))
+    }
+
+    private fun hasContactsPermission(): Boolean {
+        return hasPermission(Manifest.permission.READ_CONTACTS)
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return true
+        }
+        val pm = reactApplicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return true
+        return pm.isIgnoringBatteryOptimizations(reactApplicationContext.packageName)
+    }
+
+    private fun canAskAgainForPermissions(permissions: Array<String>): Boolean {
+        val activity = reactApplicationContext.currentActivity ?: return true
+        for (perm in permissions) {
+            if (!hasPermission(perm) && ActivityCompat.shouldShowRequestPermissionRationale(activity, perm)) {
+                return true
+            }
+        }
+        return permissions.any { !hasPermission(it) }
+    }
+
+    private fun requestPermissionsUnified(
+        permissions: Array<String>,
+        requestCode: Int,
+        requiredPermissions: Array<String> = permissions,
+        onComplete: (allRequiredGranted: Boolean, canAskAgain: Boolean) -> Unit
+    ) {
+        val missing = permissions.filter { !hasPermission(it) }.toTypedArray()
+        if (missing.isEmpty()) {
+            onComplete(true, true)
             return
         }
 
         val activity = reactApplicationContext.currentActivity
         if (activity is PermissionAwareActivity) {
             activity.requestPermissions(
-                arrayOf(
-                    Manifest.permission.READ_PHONE_STATE,
-                    Manifest.permission.READ_CALL_LOG
-                ),
-                REQ_PHONE_PERMISSIONS,
-                PermissionListener { requestCode, _, grantResults ->
-                    if (requestCode != REQ_PHONE_PERMISSIONS) {
+                missing,
+                requestCode,
+                PermissionListener { code, requestedPerms, grantResults ->
+                    if (code != requestCode) {
                         return@PermissionListener false
                     }
-                    val allGranted =
-                        grantResults.isNotEmpty() &&
-                            grantResults.all { it == PackageManager.PERMISSION_GRANTED }
-                    promise.resolve(allGranted)
+                    val requiredSet = requiredPermissions.toSet()
+                    val allRequiredGranted = requiredPermissions.all { hasPermission(it) }
+                    var canAskAgain = true
+                    if (!allRequiredGranted) {
+                        for (i in requestedPerms.indices) {
+                            val perm = requestedPerms[i]
+                            if (!requiredSet.contains(perm)) {
+                                continue
+                            }
+                            val res = grantResults.getOrNull(i) ?: PackageManager.PERMISSION_DENIED
+                            if (res != PackageManager.PERMISSION_GRANTED &&
+                                !ActivityCompat.shouldShowRequestPermissionRationale(activity, perm)
+                            ) {
+                                canAskAgain = false
+                                break
+                            }
+                        }
+                    }
+                    onComplete(allRequiredGranted, canAskAgain)
                     true
                 }
             )
@@ -1270,21 +1844,65 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
         }
 
         if (activity != null) {
-            ActivityCompat.requestPermissions(
-                activity,
-                arrayOf(
-                    Manifest.permission.READ_PHONE_STATE,
-                    Manifest.permission.READ_CALL_LOG
-                ),
-                REQ_PHONE_PERMISSIONS
-            )
+            ActivityCompat.requestPermissions(activity, missing, requestCode)
         }
-        promise.resolve(hasRequiredPhonePermissions())
+        val stillAllGranted = requiredPermissions.all { hasPermission(it) }
+        onComplete(stillAllGranted, canAskAgainForPermissions(requiredPermissions))
+    }
+
+    @ReactMethod
+    fun getStatus(promise: Promise) {
+        val result = Arguments.createMap().apply {
+            putInt("apiLevel", Build.VERSION.SDK_INT)
+            putBoolean("isCallScreeningRoleSupported", isCallScreeningRoleSupported())
+            putBoolean("isIgnoringBatteryOptimizations", isIgnoringBatteryOptimizations())
+            putBoolean("hasContactsPermission", hasContactsPermission())
+            putBoolean("hasPhonePermissions", hasRequiredPhonePermissions())
+            putBoolean("hasCallScreeningRole", isCallScreeningRoleHeld())
+            putBoolean("hasOverlayPermission", Settings.canDrawOverlays(reactApplicationContext))
+            putBoolean("callDirectoryEnabled", false)
+        }
+        promise.resolve(result)
+    }
+
+    @ReactMethod
+    fun requestRuntimePermissions(promise: Promise) {
+        val requiredPermissions = arrayOf(
+            Manifest.permission.READ_CONTACTS,
+            *getRequiredPhonePermissionNames()
+        )
+        val allToRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(*requiredPermissions, Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            requiredPermissions
+        }
+        requestPermissionsUnified(
+            permissions = allToRequest,
+            requestCode = REQ_RUNTIME_PERMISSIONS,
+            requiredPermissions = requiredPermissions
+        ) { _, canAskAgain ->
+            val contactsOk = hasContactsPermission()
+            val phoneOk = hasRequiredPhonePermissions()
+            val result = Arguments.createMap().apply {
+                putBoolean("granted", contactsOk && phoneOk)
+                putBoolean("hasContactsPermission", contactsOk)
+                putBoolean("hasPhonePermissions", phoneOk)
+                putBoolean("canAskAgain", canAskAgain)
+            }
+            promise.resolve(result)
+        }
+    }
+
+    @ReactMethod
+    fun requestPhonePermissions(promise: Promise) {
+        requestPermissionsUnified(getRequiredPhonePermissionNames(), REQ_PHONE_PERMISSIONS) { _, _ ->
+            promise.resolve(hasRequiredPhonePermissions())
+        }
     }
 
     @ReactMethod
     fun requestCallScreeningRole(promise: Promise) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        if (!isCallScreeningRoleSupported()) {
             promise.resolve(false)
             return
         }
@@ -1327,6 +1945,33 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
         activity.startActivityForResult(intent, REQ_OVERLAY_PERMISSION)
     }
 
+    private fun buildAppDetailsIntent(): Intent {
+        return Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${'$'}{reactApplicationContext.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    @ReactMethod
+    fun openAppSettings(promise: Promise) {
+        val opened = tryStartFirstAvailable(listOf(buildAppDetailsIntent(), Intent(Settings.ACTION_SETTINGS)))
+        promise.resolve(opened)
+    }
+
+    private fun tryStartFirstAvailable(intents: List<Intent>): Boolean {
+        for (intent in intents) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                reactApplicationContext.startActivity(intent)
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return false
+    }
+
     @ReactMethod
     fun syncDirectory(entriesJson: String, promise: Promise) {
         reactApplicationContext
@@ -1339,17 +1984,21 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
             .edit()
             .putString(KEY_DIRECTORY, entriesJson)
             .apply()
+        CallerIdOverlayManager.initializeCallLogWatermarkIfNeeded(reactApplicationContext)
         promise.resolve(true)
     }
 
     @ReactMethod
     fun clearDirectory(promise: Promise) {
-        CallerIdOverlayManager.dismissOverlay()
+        CallerIdOverlayManager.dismissOverlay(reactApplicationContext)
         reactApplicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(KEY_DIRECTORY)
             .remove(KEY_COMPLETED_CALLS)
+            .remove(KEY_RECORDED_CALL_KEYS)
+            .remove(KEY_FALLBACK_CALL_WINDOWS)
+            .remove(KEY_LAST_SYNCED_CALL_DATE_MS)
             .apply()
         reactApplicationContext
             .getSharedPreferences(PREFS_VENDOR_DIR, Context.MODE_PRIVATE)
@@ -1361,12 +2010,10 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun consumeCompletedCalls(promise: Promise) {
-        val prefs = reactApplicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_COMPLETED_CALLS, "[]") ?: "[]"
-        if (raw != "[]") {
-            prefs.edit().putString(KEY_COMPLETED_CALLS, "[]").apply()
+        CallerIdOverlayManager.ioExecutor.execute {
+            val raw = CallerIdOverlayManager.consumeCompletedCallsJson(reactApplicationContext)
+            promise.resolve(raw)
         }
-        promise.resolve(raw)
     }
 
     private fun launchDialIntent(action: String, phoneNumber: String): Boolean {
@@ -1395,13 +2042,7 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
 
         CallerIdOverlayManager.notePendingOutgoingDial(trimmed)
 
-        val hasPermission =
-            ContextCompat.checkSelfPermission(
-                reactApplicationContext,
-                Manifest.permission.CALL_PHONE
-            ) == PackageManager.PERMISSION_GRANTED
-
-        if (hasPermission) {
+        if (hasPermission(Manifest.permission.CALL_PHONE)) {
             val started = launchDialIntent(Intent.ACTION_CALL, trimmed)
             if (!started) {
                 launchDialIntent(Intent.ACTION_DIAL, trimmed)
@@ -1410,43 +2051,18 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
             return
         }
 
-        val activity = reactApplicationContext.currentActivity
-        if (activity is PermissionAwareActivity) {
-            activity.requestPermissions(
-                arrayOf(Manifest.permission.CALL_PHONE),
-                REQ_CALL_PHONE,
-                PermissionListener { requestCode, _, grantResults ->
-                    if (requestCode != REQ_CALL_PHONE) {
-                        return@PermissionListener false
-                    }
-                    val granted =
-                        grantResults.isNotEmpty() &&
-                            grantResults[0] == PackageManager.PERMISSION_GRANTED
-                    if (granted) {
-                        val started = launchDialIntent(Intent.ACTION_CALL, trimmed)
-                        if (!started) {
-                            launchDialIntent(Intent.ACTION_DIAL, trimmed)
-                        }
-                        promise.resolve(started)
-                    } else {
-                        launchDialIntent(Intent.ACTION_DIAL, trimmed)
-                        promise.resolve(false)
-                    }
-                    true
+        requestPermissionsUnified(arrayOf(Manifest.permission.CALL_PHONE), REQ_CALL_PHONE) { granted, _ ->
+            if (granted) {
+                val started = launchDialIntent(Intent.ACTION_CALL, trimmed)
+                if (!started) {
+                    launchDialIntent(Intent.ACTION_DIAL, trimmed)
                 }
-            )
-            return
+                promise.resolve(started)
+            } else {
+                launchDialIntent(Intent.ACTION_DIAL, trimmed)
+                promise.resolve(false)
+            }
         }
-
-        if (activity != null) {
-            ActivityCompat.requestPermissions(
-                activity,
-                arrayOf(Manifest.permission.CALL_PHONE),
-                REQ_CALL_PHONE
-            )
-        }
-        launchDialIntent(Intent.ACTION_DIAL, trimmed)
-        promise.resolve(false)
     }
 }
 `;
@@ -1828,7 +2444,19 @@ const withAndroidCallerId: ConfigPlugin = (config) => {
     );
     AndroidConfig.Permissions.ensurePermission(
       manifest,
+      'android.permission.PROCESS_OUTGOING_CALLS'
+    );
+    AndroidConfig.Permissions.ensurePermission(
+      manifest,
+      'android.permission.READ_CONTACTS'
+    );
+    AndroidConfig.Permissions.ensurePermission(
+      manifest,
       'android.permission.SYSTEM_ALERT_WINDOW'
+    );
+    AndroidConfig.Permissions.ensurePermission(
+      manifest,
+      'android.permission.POST_NOTIFICATIONS'
     );
 
     const mainApp = AndroidConfig.Manifest.getMainApplicationOrThrow(manifest);

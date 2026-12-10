@@ -40,7 +40,6 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
     pendingSyncCount,
     isRefreshing,
     callerIdStatus,
-    isCallerIdBannerDismissed,
     toastMessage,
     setActiveTab,
     setSearchQuery,
@@ -48,11 +47,7 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
     setActiveFilter,
     loadMoreRecents,
     handleRefresh,
-    handleRequestCallScreeningRole,
-    handleRequestOverlayPermission,
-    handleRequestPhonePermissions,
-    handleOpenCallDirectorySettings,
-    dismissCallerIdBanner,
+    handleAllowCallerId,
     handleClearAllCallLogs,
     enterSelectionMode,
     toggleVendorSelection,
@@ -283,25 +278,12 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
           </View>
         ) : null}
 
-        {!isCallerIdBannerDismissed ? (
-          <CallerIdBanner
-            status={callerIdStatus}
-            onEnablePrimary={() => {
-              if (callerIdStatus.platform === 'ios') {
-                void handleOpenCallDirectorySettings();
-              } else {
-                void handleRequestCallScreeningRole();
-              }
-            }}
-            onEnableOverlay={() => {
-              void handleRequestOverlayPermission();
-            }}
-            onEnablePhonePermissions={() => {
-              void handleRequestPhonePermissions();
-            }}
-            onDismiss={dismissCallerIdBanner}
-          />
-        ) : null}
+        <CallerIdBanner
+          status={callerIdStatus}
+          onAllowCallerId={() => {
+            void handleAllowCallerId();
+          }}
+        />
       </View>
 
       <View style={styles.listContainer}>

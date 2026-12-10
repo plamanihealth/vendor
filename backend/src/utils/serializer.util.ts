@@ -10,7 +10,6 @@ export interface SerializedUser {
   avatarUrl: string | null;
   companyName: string | null;
   phone: string | null;
-  gstin: string | null;
   services: string[];
   callLogsClearedBefore: string | null;
   createdAt: string;
@@ -27,7 +26,6 @@ export interface SerializedVendor {
   phoneRaw: string;
   phoneE164: string;
   phoneInt64: string;
-  gstin: string | null;
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -68,7 +66,6 @@ export function serializeUser(user: User): SerializedUser {
     avatarUrl: user.avatarUrl,
     companyName: user.companyName,
     phone: user.phone,
-    gstin: user.gstin,
     services: user.services,
     callLogsClearedBefore: user.callLogsClearedBefore
       ? user.callLogsClearedBefore.toISOString()
@@ -89,7 +86,6 @@ export function serializeVendor(vendor: Vendor): SerializedVendor {
     phoneRaw: vendor.phoneRaw,
     phoneE164: vendor.phoneE164,
     phoneInt64: vendor.phoneInt64.toString(),
-    gstin: vendor.gstin,
     deletedAt: vendor.deletedAt ? vendor.deletedAt.toISOString() : null,
     createdAt: vendor.createdAt.toISOString(),
     updatedAt: vendor.updatedAt.toISOString(),

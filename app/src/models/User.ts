@@ -10,7 +10,6 @@ export interface User {
   companyName: string;
   industryTag: string;
   phone: string;
-  gstin?: string;
   services: string[];
   callLogsClearedBefore?: string | null;
   updatedAt?: string;
@@ -20,7 +19,6 @@ export interface UpdateUserProfileInput {
   fullName: string;
   companyName: string;
   phone: string;
-  gstin?: string;
   services: string[];
 }
 

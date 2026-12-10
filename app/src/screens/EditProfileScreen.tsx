@@ -1,5 +1,6 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import { zodResolver } from '@hookform/resolvers/zod';
+import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
@@ -37,7 +38,6 @@ const editProfileSchema = z.object({
       (val) => val.replace(/\D/g, '').length >= 10,
       'Enter a valid 10+ digit phone number'
     ),
-  gstin: z.string().trim().optional(),
 });
 
 type EditProfileFormValues = z.infer<typeof editProfileSchema>;
@@ -45,28 +45,51 @@ type EditProfileFormValues = z.infer<typeof editProfileSchema>;
 export const EditProfileScreen: React.FC<Props> = ({ navigation }) => {
   const user = useAuthStore((state) => state.user);
   const updateProfile = useAuthStore((state) => state.updateProfile);
+  const refreshProfile = useAuthStore((state) => state.refreshProfile);
 
   const [services, setServices] = useState<string[]>(user.services);
+  const [servicesDirty, setServicesDirty] = useState(false);
   const [serviceDraft, setServiceDraft] = useState('');
   const [showSavedBanner, setShowSavedBanner] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const {
     control,
     handleSubmit,
+    reset,
     watch,
-    formState: { errors, isSubmitting },
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<EditProfileFormValues>({
     resolver: zodResolver(editProfileSchema),
     defaultValues: {
       fullName: user.fullName,
       companyName: user.companyName,
       phone: user.phone,
-      gstin: user.gstin ?? '',
     },
   });
 
   const watchedFullName = watch('fullName');
+
+  useFocusEffect(
+    useCallback(() => {
+      setServicesDirty(false);
+      void refreshProfile();
+    }, [refreshProfile])
+  );
+
+  useEffect(() => {
+    if (!isDirty) {
+      reset({
+        fullName: user.fullName,
+        companyName: user.companyName,
+        phone: user.phone,
+      });
+    }
+    if (!servicesDirty) {
+      setServices(user.services);
+    }
+  }, [isDirty, reset, servicesDirty, user.companyName, user.fullName, user.phone, user.services]);
 
   useEffect(() => {
     return () => {
@@ -77,10 +100,11 @@ export const EditProfileScreen: React.FC<Props> = ({ navigation }) => {
   }, []);
 
   const handleAddService = useCallback(() => {
-    const trimmed = serviceDraft.trim();
+    const trimmed = serviceDraft.trim().slice(0, 60);
     if (!trimmed) {
       return;
     }
+    setServicesDirty(true);
     setServices((prev) =>
       prev.some((item) => item.toLowerCase() === trimmed.toLowerCase())
         ? prev
@@ -90,37 +114,53 @@ export const EditProfileScreen: React.FC<Props> = ({ navigation }) => {
   }, [serviceDraft]);
 
   const handleRemoveService = useCallback((serviceToRemove: string) => {
+    setServicesDirty(true);
     setServices((prev) => prev.filter((item) => item !== serviceToRemove));
   }, []);
 
   const onSubmit = async (values: EditProfileFormValues): Promise<void> => {
-    const pendingDraft = serviceDraft.trim();
-    const finalServices =
+    setSaveError(null);
+    const pendingDraft = serviceDraft.trim().slice(0, 60);
+    const combinedServices =
       pendingDraft.length > 0 &&
       !services.some((item) => item.toLowerCase() === pendingDraft.toLowerCase())
         ? [...services, pendingDraft]
         : services;
 
-    if (pendingDraft.length > 0) {
-      setServices(finalServices);
+    const finalServices = combinedServices
+      .map((item) => item.trim().slice(0, 60))
+      .filter((item) => item.length > 0)
+      .slice(0, 30);
+
+    try {
+      const savedUser = await updateProfile({
+        fullName: values.fullName,
+        companyName: values.companyName,
+        phone: values.phone,
+        services: finalServices,
+      });
+
+      reset({
+        fullName: savedUser.fullName,
+        companyName: savedUser.companyName,
+        phone: savedUser.phone,
+      });
+      setServices(savedUser.services);
+      setServicesDirty(false);
       setServiceDraft('');
-    }
 
-    await updateProfile({
-      fullName: values.fullName,
-      companyName: values.companyName,
-      phone: values.phone,
-      gstin: values.gstin,
-      services: finalServices,
-    });
-
-    setShowSavedBanner(true);
-    if (bannerTimerRef.current) {
-      clearTimeout(bannerTimerRef.current);
+      setShowSavedBanner(true);
+      if (bannerTimerRef.current) {
+        clearTimeout(bannerTimerRef.current);
+      }
+      bannerTimerRef.current = setTimeout(() => {
+        setShowSavedBanner(false);
+      }, 2500);
+    } catch (error) {
+      setSaveError(
+        error instanceof Error ? error.message : 'Unable to save profile changes.'
+      );
     }
-    bannerTimerRef.current = setTimeout(() => {
-      setShowSavedBanner(false);
-    }, 2500);
   };
 
   return (
@@ -224,28 +264,6 @@ export const EditProfileScreen: React.FC<Props> = ({ navigation }) => {
               )}
             />
 
-            <Controller
-              control={control}
-              name="gstin"
-              render={({ field: { onChange, onBlur, value } }) => (
-                <AppInput
-                  label="GST Number (Optional)"
-                  placeholder="Enter GSTIN"
-                  value={value ?? ''}
-                  onChangeText={(text) => onChange(text.toUpperCase())}
-                  onBlur={onBlur}
-                  autoCapitalize="characters"
-                  leftIcon={
-                    <MaterialIcons
-                      name="receipt-long"
-                      size={20}
-                      color={theme.colors.textSecondary}
-                    />
-                  }
-                />
-              )}
-            />
-
             <View style={styles.servicesSection}>
               <Text style={styles.servicesLabel}>Services / Capabilities</Text>
               <Text style={styles.servicesHelper}>
@@ -284,6 +302,17 @@ export const EditProfileScreen: React.FC<Props> = ({ navigation }) => {
               </View>
             </View>
           </View>
+
+          {saveError ? (
+            <View style={styles.errorBanner}>
+              <MaterialIcons
+                name="error-outline"
+                size={18}
+                color={theme.colors.dangerCritical}
+              />
+              <Text style={styles.errorBannerText}>{saveError}</Text>
+            </View>
+          ) : null}
 
           {showSavedBanner ? (
             <InfoBanner
@@ -400,6 +429,23 @@ const styles = StyleSheet.create({
   },
   savedBanner: {
     marginBottom: theme.spacing.spaceMd,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.spaceSm,
+    backgroundColor: theme.colors.dangerContainerSoft,
+    borderWidth: 1,
+    borderColor: theme.colors.dangerContainer,
+    borderRadius: theme.radii.md,
+    paddingHorizontal: theme.spacing.spaceMd,
+    paddingVertical: theme.spacing.gutterSm,
+    marginBottom: theme.spacing.spaceMd,
+  },
+  errorBannerText: {
+    ...theme.typography.bodySm,
+    color: theme.colors.onDangerContainer,
+    flex: 1,
   },
   footer: {
     paddingHorizontal: theme.spacing.margin,

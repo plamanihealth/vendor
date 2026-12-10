@@ -12,7 +12,6 @@ export interface Vendor {
   memoryTag: string;
   category?: string;
   services: string[];
-  gstin?: string;
   phone: string;
   phoneE164?: string;
   /**
@@ -40,7 +39,6 @@ export interface CreateVendorInput {
   company?: string;
   category?: string;
   services?: string[];
-  gstin?: string;
 }
 
 export interface UpdateVendorInput {

@@ -1,14 +1,38 @@
-import { NativeModules, Platform } from 'react-native';
+import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 import type { CallDirection } from '../models/CallLog';
 import { vendorRepo, type CallerDirectoryEntry } from '../db/vendorRepo';
 
 export interface CallerIdStatus {
   platform: 'android' | 'ios' | 'other';
   isSupported: boolean;
+  apiLevel: number;
+  isCallScreeningRoleSupported: boolean;
+  isIgnoringBatteryOptimizations: boolean;
+  hasContactsPermission: boolean;
   hasCallScreeningRole: boolean;
   hasOverlayPermission: boolean;
   hasPhonePermissions: boolean;
   callDirectoryEnabled: boolean;
+}
+
+export const DEFAULT_CALLER_ID_STATUS: CallerIdStatus = {
+  platform: 'other',
+  isSupported: false,
+  apiLevel: 0,
+  isCallScreeningRoleSupported: false,
+  isIgnoringBatteryOptimizations: true,
+  hasContactsPermission: false,
+  hasCallScreeningRole: false,
+  hasOverlayPermission: false,
+  hasPhonePermissions: false,
+  callDirectoryEnabled: false,
+};
+
+export interface RuntimePermissionsResult {
+  granted: boolean;
+  hasContactsPermission: boolean;
+  hasPhonePermissions: boolean;
+  canAskAgain: boolean;
 }
 
 export interface CompletedVendorCall {
@@ -22,14 +46,25 @@ export interface CompletedVendorCall {
 
 interface NativeCallerIdModule {
   getStatus: () => Promise<{
+    apiLevel?: number;
+    isCallScreeningRoleSupported?: boolean;
+    isIgnoringBatteryOptimizations?: boolean;
+    hasContactsPermission?: boolean;
     hasCallScreeningRole?: boolean;
     hasOverlayPermission?: boolean;
     hasPhonePermissions?: boolean;
     callDirectoryEnabled?: boolean;
   }>;
+  requestRuntimePermissions?: () => Promise<{
+    granted?: boolean;
+    hasContactsPermission?: boolean;
+    hasPhonePermissions?: boolean;
+    canAskAgain?: boolean;
+  }>;
   requestCallScreeningRole?: () => Promise<boolean>;
   requestOverlayPermission?: () => Promise<boolean>;
   requestPhonePermissions?: () => Promise<boolean>;
+  openAppSettings?: () => Promise<boolean>;
   openCallDirectorySettings?: () => Promise<boolean>;
   syncDirectory?: (entriesJson: string) => Promise<boolean>;
   clearDirectory?: () => Promise<boolean>;
@@ -109,19 +144,25 @@ export const CallerIdBridge = {
     if (Platform.OS === 'android') {
       if (!mod) {
         return {
+          ...DEFAULT_CALLER_ID_STATUS,
           platform: 'android',
-          isSupported: false,
-          hasCallScreeningRole: false,
-          hasOverlayPermission: false,
-          hasPhonePermissions: false,
-          callDirectoryEnabled: false,
         };
       }
       try {
         const status = await mod.getStatus();
+        const apiLevel = typeof status.apiLevel === 'number' ? status.apiLevel : 0;
+        const isRoleSupported =
+          typeof status.isCallScreeningRoleSupported === 'boolean'
+            ? status.isCallScreeningRoleSupported
+            : apiLevel >= 29;
         return {
           platform: 'android',
           isSupported: true,
+          apiLevel,
+          isCallScreeningRoleSupported: isRoleSupported,
+          isIgnoringBatteryOptimizations:
+            status.isIgnoringBatteryOptimizations !== false,
+          hasContactsPermission: Boolean(status.hasContactsPermission),
           hasCallScreeningRole: Boolean(status.hasCallScreeningRole),
           hasOverlayPermission: Boolean(status.hasOverlayPermission),
           hasPhonePermissions: Boolean(status.hasPhonePermissions),
@@ -129,12 +170,8 @@ export const CallerIdBridge = {
         };
       } catch {
         return {
+          ...DEFAULT_CALLER_ID_STATUS,
           platform: 'android',
-          isSupported: false,
-          hasCallScreeningRole: false,
-          hasOverlayPermission: false,
-          hasPhonePermissions: false,
-          callDirectoryEnabled: false,
         };
       }
     }
@@ -142,43 +179,82 @@ export const CallerIdBridge = {
     if (Platform.OS === 'ios') {
       if (!mod) {
         return {
+          ...DEFAULT_CALLER_ID_STATUS,
           platform: 'ios',
-          isSupported: false,
-          hasCallScreeningRole: false,
-          hasOverlayPermission: false,
+          hasContactsPermission: true,
           hasPhonePermissions: true,
-          callDirectoryEnabled: false,
         };
       }
       try {
         const status = await mod.getStatus();
         return {
+          ...DEFAULT_CALLER_ID_STATUS,
           platform: 'ios',
           isSupported: true,
-          hasCallScreeningRole: false,
-          hasOverlayPermission: false,
+          hasContactsPermission: true,
           hasPhonePermissions: true,
           callDirectoryEnabled: Boolean(status.callDirectoryEnabled),
         };
       } catch {
         return {
+          ...DEFAULT_CALLER_ID_STATUS,
           platform: 'ios',
-          isSupported: false,
-          hasCallScreeningRole: false,
-          hasOverlayPermission: false,
+          hasContactsPermission: true,
           hasPhonePermissions: true,
-          callDirectoryEnabled: false,
         };
       }
     }
 
-    return {
-      platform: 'other',
-      isSupported: false,
-      hasCallScreeningRole: false,
-      hasOverlayPermission: false,
-      hasPhonePermissions: false,
-      callDirectoryEnabled: false,
+    return { ...DEFAULT_CALLER_ID_STATUS };
+  },
+
+  async requestRuntimePermissions(): Promise<RuntimePermissionsResult> {
+    const mod = getNativeModule();
+    if (Platform.OS !== 'android' || !mod?.requestRuntimePermissions) {
+      return {
+        granted: false,
+        hasContactsPermission: false,
+        hasPhonePermissions: false,
+        canAskAgain: true,
+      };
+    }
+    try {
+      const res = await mod.requestRuntimePermissions();
+      return {
+        granted: Boolean(res.granted),
+        hasContactsPermission: Boolean(res.hasContactsPermission),
+        hasPhonePermissions: Boolean(res.hasPhonePermissions),
+        canAskAgain: res.canAskAgain !== false,
+      };
+    } catch {
+      return {
+        granted: false,
+        hasContactsPermission: false,
+        hasPhonePermissions: false,
+        canAskAgain: true,
+      };
+    }
+  },
+
+  async openAppSettings(): Promise<boolean> {
+    const mod = getNativeModule();
+    if (Platform.OS !== 'android' || !mod?.openAppSettings) {
+      return false;
+    }
+    try {
+      return await mod.openAppSettings();
+    } catch {
+      return false;
+    }
+  },
+
+  subscribeCompletedCalls(onChanged: () => void): () => void {
+    if (Platform.OS !== 'android') {
+      return () => {};
+    }
+    const sub = DeviceEventEmitter.addListener('CallerIdCompletedCallsChanged', onChanged);
+    return () => {
+      sub.remove();
     };
   },
 

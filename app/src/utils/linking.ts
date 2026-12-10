@@ -133,10 +133,6 @@ export function formatVendorShareMessage(vendor: Vendor): string {
     lines.push(`📍 ${detailParts.join(' • ')}`);
   }
 
-  if (vendor.gstin?.trim()) {
-    lines.push(`GSTIN: ${vendor.gstin.trim().toUpperCase()}`);
-  }
-
   lines.push('');
   lines.push('Download the app Plamani');
 
@@ -153,9 +149,6 @@ export function formatUserProfileShareMessage(user: User): string {
   }
   if (user.services.length > 0) {
     lines.push(`📍 ${user.services.join(', ')}`);
-  }
-  if (user.gstin?.trim()) {
-    lines.push(`GSTIN: ${user.gstin.trim().toUpperCase()}`);
   }
 
   lines.push('');

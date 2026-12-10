@@ -69,7 +69,6 @@ export interface ApiUserDto {
   avatarUrl: string | null;
   companyName: string | null;
   phone: string | null;
-  gstin: string | null;
   services: string[];
   callLogsClearedBefore: string | null;
   createdAt: string;
@@ -86,7 +85,6 @@ export interface ApiVendorDto {
   phoneRaw: string;
   phoneE164: string;
   phoneInt64: string;
-  gstin: string | null;
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -267,7 +265,6 @@ export async function patchMe(payload: {
   name?: string;
   companyName?: string | null;
   phone?: string | null;
-  gstin?: string | null;
   services?: string[];
 }): Promise<{ user: ApiUserDto }> {
   return apiRequest('/auth/me', {
@@ -284,7 +281,6 @@ export async function pushVendorsSync(
       memoryTag?: string | null;
       category?: string | null;
       phoneRaw: string;
-      gstin?: string | null;
     }>
   >
 ): Promise<SyncPushResponseDto> {

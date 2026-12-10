@@ -28,28 +28,21 @@ const DIRECTION_ICON_MAP: Record<CallDirection, keyof typeof MaterialIcons.glyph
   outgoing: 'call-made',
 };
 
-const DIRECTION_LABEL_MAP: Record<CallDirection, string> = {
-  incoming: 'Incoming',
-  missed: 'Missed',
-  outgoing: 'Outgoing',
-};
-
 function buildCallSummaryText(entry: CallLogEntry): string {
-  const status = DIRECTION_LABEL_MAP[entry.direction];
   const exactTime = formatExactTimeLabel(entry.calledAt, entry.timeLabel);
 
   if (entry.direction === 'missed') {
-    return `${status} • ${exactTime}`;
+    return `${exactTime} • Missed`;
   }
 
   if (
     (entry.durationSeconds !== undefined && entry.durationSeconds > 0) ||
     (entry.durationLabel.length > 0 && entry.durationLabel !== 'Connected')
   ) {
-    return `${status} • ${entry.durationLabel} • ${exactTime}`;
+    return `${exactTime} • ${entry.durationLabel}`;
   }
 
-  return `${status} • ${exactTime}`;
+  return exactTime;
 }
 
 export const CallTimelineItem: React.FC<CallTimelineItemProps> = React.memo(
@@ -61,9 +54,9 @@ export const CallTimelineItem: React.FC<CallTimelineItemProps> = React.memo(
         ? theme.colors.danger
         : entry.direction === 'incoming'
           ? theme.colors.successBright
-          : theme.colors.secondary;
+          : theme.colors.actionBlue;
 
-    const handleNoteLongPress = (noteId: string, noteText: string): void => {
+    const handleOpenNoteMenu = (noteId: string, noteText: string): void => {
       const targetView = noteRefs.current[noteId];
       if (!targetView) {
         return;
@@ -73,9 +66,11 @@ export const CallTimelineItem: React.FC<CallTimelineItemProps> = React.memo(
       });
     };
 
+    const noteCount = entry.notes.length;
+
     return (
       <View style={styles.wrapper}>
-        <View style={styles.callCard}>
+        <View style={styles.callRow}>
           <View style={styles.callMeta}>
             <MaterialIcons
               name={DIRECTION_ICON_MAP[entry.direction]}
@@ -87,43 +82,87 @@ export const CallTimelineItem: React.FC<CallTimelineItemProps> = React.memo(
             </Text>
           </View>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Add note to call"
-            onPress={() => onOpenAddNote(entry.id)}
-            style={({ pressed }) => [styles.noteActionBtn, pressed && styles.actionPressed]}
-          >
-            <MaterialIcons name="add-comment" size={19} color={theme.colors.textSecondary} />
-          </Pressable>
+          {noteCount > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Add note to call (${noteCount} notes)`}
+              onPress={() => onOpenAddNote(entry.id)}
+              style={({ pressed }) => [
+                styles.noteCountBadge,
+                pressed && styles.noteCountBadgePressed,
+              ]}
+            >
+              <MaterialIcons
+                name="chat-bubble-outline"
+                size={13}
+                color={theme.colors.actionBlue}
+              />
+              <Text style={styles.noteCountText}>{noteCount}</Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Add note to call"
+              onPress={() => onOpenAddNote(entry.id)}
+              style={({ pressed }) => [
+                styles.noteActionBtn,
+                pressed && styles.actionPressed,
+              ]}
+            >
+              <MaterialIcons
+                name="add-comment"
+                size={18}
+                color={theme.colors.textMuted}
+              />
+            </Pressable>
+          )}
         </View>
 
-        {entry.notes.length > 0 ? (
+        {noteCount > 0 ? (
           <View style={styles.notesColumn}>
             {entry.notes.map((note) => {
               const displayTime = formatExactTimeLabel(note.notedAt, note.timestamp);
               return (
-                <View
+                <Pressable
                   key={note.id}
-                  collapsable={false}
-                  ref={(node) => {
-                    noteRefs.current[note.id] = node;
-                  }}
-                  style={styles.bubbleAnchor}
+                  accessibilityRole="button"
+                  accessibilityHint="Long press for note options"
+                  onLongPress={() => handleOpenNoteMenu(note.id, note.text)}
+                  delayLongPress={300}
+                  style={({ pressed }) => [
+                    styles.noteCard,
+                    pressed && styles.noteCardPressed,
+                  ]}
                 >
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityHint="Long press for note options"
-                    onLongPress={() => handleNoteLongPress(note.id, note.text)}
-                    delayLongPress={300}
-                    style={({ pressed }) => [
-                      styles.noteBubble,
-                      pressed && styles.noteBubblePressed,
-                    ]}
-                  >
+                  <View style={styles.noteContentCol}>
                     <Text style={styles.noteText}>{note.text}</Text>
                     <Text style={styles.noteTime}>{displayTime}</Text>
-                  </Pressable>
-                </View>
+                  </View>
+
+                  <View
+                    collapsable={false}
+                    ref={(node) => {
+                      noteRefs.current[note.id] = node;
+                    }}
+                  >
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Note options"
+                      hitSlop={8}
+                      onPress={() => handleOpenNoteMenu(note.id, note.text)}
+                      style={({ pressed }) => [
+                        styles.noteMenuBtn,
+                        pressed && styles.actionPressed,
+                      ]}
+                    >
+                      <MaterialIcons
+                        name="more-vert"
+                        size={18}
+                        color={theme.colors.textMuted}
+                      />
+                    </Pressable>
+                  </View>
+                </Pressable>
               );
             })}
           </View>
@@ -137,18 +176,15 @@ CallTimelineItem.displayName = 'CallTimelineItem';
 
 const styles = StyleSheet.create({
   wrapper: {
+    paddingVertical: 10,
     gap: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: theme.colors.borderVariant30,
   },
-  callCard: {
+  callRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: theme.colors.surfaceCard,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
     gap: theme.spacing.spaceSm,
   },
   callMeta: {
@@ -161,49 +197,79 @@ const styles = StyleSheet.create({
   callSummaryText: {
     ...theme.typography.bodyMd,
     color: theme.colors.textHeading,
-    fontWeight: '500',
+    fontWeight: '600',
     flexShrink: 1,
   },
+  noteCountBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: theme.colors.noteBubbleBg,
+    borderRadius: theme.radii.sm,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  noteCountBadgePressed: {
+    backgroundColor: theme.colors.noteBubblePressed,
+  },
+  noteCountText: {
+    ...theme.typography.labelSm,
+    color: theme.colors.actionBlue,
+    fontWeight: '700',
+  },
   noteActionBtn: {
-    width: 34,
-    height: 34,
+    width: 32,
+    height: 32,
     borderRadius: theme.radii.full,
     alignItems: 'center',
     justifyContent: 'center',
   },
   actionPressed: {
-    backgroundColor: theme.colors.surfaceTimeline,
+    backgroundColor: theme.colors.surfaceSubtle,
   },
   notesColumn: {
+    marginLeft: 28,
     gap: 8,
   },
-  bubbleAnchor: {
-    alignSelf: 'flex-end',
-    maxWidth: '82%',
+  noteCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    backgroundColor: '#F4F6F9',
+    borderLeftWidth: 3,
+    borderLeftColor: theme.colors.actionBlue,
+    borderTopLeftRadius: 6,
+    borderBottomLeftRadius: 6,
+    borderTopRightRadius: 12,
+    borderBottomRightRadius: 12,
+    paddingLeft: 12,
+    paddingRight: 6,
+    paddingVertical: 10,
+    gap: 6,
   },
-  noteBubble: {
-    backgroundColor: theme.colors.noteBubbleBg,
-    borderWidth: 1,
-    borderColor: theme.colors.noteBubbleBorder,
-    borderRadius: 12,
-    borderTopRightRadius: 3,
-    paddingHorizontal: 12,
-    paddingTop: 8,
-    paddingBottom: 7,
+  noteCardPressed: {
+    backgroundColor: theme.colors.surfaceSubtle,
   },
-  noteBubblePressed: {
-    backgroundColor: theme.colors.noteBubblePressed,
+  noteContentCol: {
+    flex: 1,
+    gap: 4,
+    minWidth: 0,
   },
   noteText: {
-    fontSize: 15,
-    lineHeight: 21,
+    fontSize: 14,
+    lineHeight: 20,
     color: theme.colors.textHeading,
   },
   noteTime: {
     fontSize: 11,
     lineHeight: 14,
     color: theme.colors.textMuted,
-    alignSelf: 'flex-end',
-    marginTop: 4,
+  },
+  noteMenuBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: theme.radii.full,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

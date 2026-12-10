@@ -1,14 +1,25 @@
 import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert } from 'react-native';
+import { Alert, AppState } from 'react-native';
 
 import { getLatestOutboxError } from '../db/outboxRepo';
 import type { CallLogEntry } from '../models/CallLog';
 import type { CreateVendorInput, DateGroup, Vendor } from '../models/Vendor';
-import { CallerIdBridge, type CallerIdStatus } from '../native/CallerIdBridge';
+import {
+  CallerIdBridge,
+  type CallerIdStatus,
+  DEFAULT_CALLER_ID_STATUS,
+} from '../native/CallerIdBridge';
 import { useAuthStore } from '../store/useAuthStore';
 import { useVendorStore, type VendorFilter } from '../store/useVendorStore';
 import { SyncManager } from '../sync/SyncManager';
+import { routeNextCallerIdPermission } from '../utils/callerIdPermissions';
+import {
+  type ContactIndexCache,
+  getDeviceContactIndex,
+  matchDeviceContactFromIndex,
+  mergeDeviceContactWithVendor,
+} from '../utils/contactMerge';
 import { openPhoneCall } from '../utils/linking';
 
 export type HomeTab = 'recents' | 'contacts';
@@ -56,7 +67,6 @@ export interface HomeControllerResult {
   pendingSyncCount: number;
   isRefreshing: boolean;
   callerIdStatus: CallerIdStatus;
-  isCallerIdBannerDismissed: boolean;
   toastMessage: string | null;
   setActiveTab: (tab: HomeTab) => void;
   setSearchQuery: (query: string) => void;
@@ -64,11 +74,7 @@ export interface HomeControllerResult {
   setActiveFilter: (filter: VendorFilter) => void;
   loadMoreRecents: () => void;
   handleRefresh: () => Promise<void>;
-  handleRequestCallScreeningRole: () => Promise<void>;
-  handleRequestOverlayPermission: () => Promise<void>;
-  handleRequestPhonePermissions: () => Promise<void>;
-  handleOpenCallDirectorySettings: () => Promise<void>;
-  dismissCallerIdBanner: () => void;
+  handleAllowCallerId: () => Promise<void>;
   handleClearAllCallLogs: () => void;
   enterSelectionMode: (vendorId: string) => void;
   toggleVendorSelection: (vendorId: string) => void;
@@ -96,27 +102,16 @@ export function useHomeController(): HomeControllerResult {
   const clearAllCallLogs = useVendorStore((state) => state.clearAllCallLogs);
   const refreshFromBackend = useVendorStore((state) => state.refreshFromBackend);
 
-  useFocusEffect(
-    useCallback(() => {
-      void SyncManager.syncNow();
-    }, [])
-  );
-
   const [activeTab, setActiveTabState] = useState<HomeTab>('recents');
   const [recentsPage, setRecentsPage] = useState(1);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [selectedVendorIds, setSelectedVendorIds] = useState<string[]>([]);
   const [isAddVendorVisible, setIsAddVendorVisible] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [isCallerIdBannerDismissed, setIsCallerIdBannerDismissed] = useState(false);
-  const [callerIdStatus, setCallerIdStatus] = useState<CallerIdStatus>({
-    platform: 'other',
-    isSupported: false,
-    hasCallScreeningRole: false,
-    hasOverlayPermission: false,
-    hasPhonePermissions: false,
-    callDirectoryEnabled: false,
-  });
+  const [callerIdStatus, setCallerIdStatus] = useState<CallerIdStatus>(
+    DEFAULT_CALLER_ID_STATUS
+  );
+  const [contactIndex, setContactIndex] = useState<ContactIndexCache | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -125,9 +120,38 @@ export function useHomeController(): HomeControllerResult {
     setCallerIdStatus(status);
   }, []);
 
+  const refreshDeviceContacts = useCallback(async (forceRefresh: boolean = false) => {
+    const index = await getDeviceContactIndex(forceRefresh);
+    setContactIndex(index);
+  }, []);
+
   useEffect(() => {
     void refreshCallerIdStatus();
-  }, [refreshCallerIdStatus]);
+    void refreshDeviceContacts();
+    const sub = AppState.addEventListener('change', (nextAppState) => {
+      if (nextAppState === 'active') {
+        void refreshCallerIdStatus();
+        void refreshDeviceContacts(true);
+      }
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [refreshCallerIdStatus, refreshDeviceContacts]);
+
+  useEffect(() => {
+    if (callerIdStatus.hasContactsPermission) {
+      void refreshDeviceContacts(true);
+    }
+  }, [callerIdStatus.hasContactsPermission, refreshDeviceContacts]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshCallerIdStatus();
+      void refreshDeviceContacts(true);
+      void SyncManager.syncNow();
+    }, [refreshCallerIdStatus, refreshDeviceContacts])
+  );
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -147,13 +171,25 @@ export function useHomeController(): HomeControllerResult {
     };
   }, []);
 
+  const mergedVendors = useMemo(() => {
+    if (!contactIndex) {
+      return vendors;
+    }
+    return vendors.map((vendor) =>
+      mergeDeviceContactWithVendor(
+        vendor,
+        matchDeviceContactFromIndex(contactIndex, vendor)
+      )
+    );
+  }, [contactIndex, vendors]);
+
   const vendorById = useMemo(() => {
     const map = new Map<string, Vendor>();
-    for (const vendor of vendors) {
+    for (const vendor of mergedVendors) {
       map.set(vendor.id, vendor);
     }
     return map;
-  }, [vendors]);
+  }, [mergedVendors]);
 
   const allCallRecords = useMemo(() => {
     const items: Array<{ callLog: CallLogEntry; vendor: Vendor }> = [];
@@ -236,11 +272,11 @@ export function useHomeController(): HomeControllerResult {
 
   const filteredSortedContacts = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
-    return vendors
+    return mergedVendors
       .filter((vendor) => matchesSearchQuery(vendor, normalizedQuery))
       .slice()
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [searchQuery, vendors]);
+  }, [mergedVendors, searchQuery]);
 
   const contactsRows = useMemo<HomeListRow[]>(() => {
     const flattened: HomeListRow[] = [];
@@ -407,29 +443,10 @@ export function useHomeController(): HomeControllerResult {
     }
   }, [pendingSyncCount, refreshCallerIdStatus, refreshFromBackend, showToast]);
 
-  const handleRequestCallScreeningRole = useCallback(async () => {
-    await CallerIdBridge.requestCallScreeningRole();
-    await refreshCallerIdStatus();
-  }, [refreshCallerIdStatus]);
-
-  const handleRequestOverlayPermission = useCallback(async () => {
-    await CallerIdBridge.requestOverlayPermission();
-    await refreshCallerIdStatus();
-  }, [refreshCallerIdStatus]);
-
-  const handleRequestPhonePermissions = useCallback(async () => {
-    await CallerIdBridge.requestPhonePermissions();
-    await refreshCallerIdStatus();
-  }, [refreshCallerIdStatus]);
-
-  const handleOpenCallDirectorySettings = useCallback(async () => {
-    await CallerIdBridge.openCallDirectorySettings();
-    await refreshCallerIdStatus();
-  }, [refreshCallerIdStatus]);
-
-  const dismissCallerIdBanner = useCallback(() => {
-    setIsCallerIdBannerDismissed(true);
-  }, []);
+  const handleAllowCallerId = useCallback(async () => {
+    const updatedStatus = await routeNextCallerIdPermission(callerIdStatus);
+    setCallerIdStatus(updatedStatus);
+  }, [callerIdStatus]);
 
   const handleAddVendor = useCallback(
     async (input: CreateVendorInput) => {
@@ -458,7 +475,6 @@ export function useHomeController(): HomeControllerResult {
     pendingSyncCount,
     isRefreshing,
     callerIdStatus,
-    isCallerIdBannerDismissed,
     toastMessage,
     setActiveTab,
     setSearchQuery,
@@ -466,11 +482,7 @@ export function useHomeController(): HomeControllerResult {
     setActiveFilter,
     loadMoreRecents,
     handleRefresh,
-    handleRequestCallScreeningRole,
-    handleRequestOverlayPermission,
-    handleRequestPhonePermissions,
-    handleOpenCallDirectorySettings,
-    dismissCallerIdBanner,
+    handleAllowCallerId,
     handleClearAllCallLogs,
     enterSelectionMode,
     toggleVendorSelection,

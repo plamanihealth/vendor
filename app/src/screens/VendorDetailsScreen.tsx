@@ -16,12 +16,12 @@ import { ServiceChip } from '../components/ui/ServiceChip';
 import { AddVendorDialog } from '../components/vendor/AddVendorDialog';
 import { CallNoteDialog } from '../components/vendor/CallNoteDialog';
 import { CallTimelineItem } from '../components/vendor/CallTimelineItem';
+import { ClearHistoryDialog } from '../components/vendor/ClearHistoryDialog';
 import { DateSectionHeader } from '../components/vendor/DateSectionHeader';
 import { LogCallDialog } from '../components/vendor/LogCallDialog';
 import { useVendorController } from '../controllers/useVendorController';
 import type { MainStackParamList } from '../navigation/types';
 import { theme } from '../theme/theme';
-import { formatGstinDisplay } from '../utils/formatters';
 
 type Props = NativeStackScreenProps<MainStackParamList, 'VendorDetails'>;
 
@@ -29,15 +29,17 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
   const { vendorId } = route.params;
   const {
     vendor,
-    activeTab,
+    rawVendor,
+    historyFilter,
     groupedLogs,
     hasCallLogs,
     isEditVendorVisible,
     isLogCallVisible,
+    isClearDialogVisible,
     noteDialogState,
     noteOptionsTarget,
     toastMessage,
-    setActiveTab,
+    setHistoryFilter,
     openEditVendor,
     closeEditVendor,
     openLogCallDialog,
@@ -53,11 +55,13 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
     handleChooseDeleteNote,
     closeNoteDialog,
     handleSaveNote,
-    handleClearHistory,
+    openClearHistoryDialog,
+    closeClearHistoryDialog,
+    handleClearCallLogsOnly,
+    handleClearAllHistory,
     handleCall,
     handleWhatsApp,
     handleShare,
-    handleOpenMaps,
   } = useVendorController(vendorId);
 
   const moreButtonRef = useRef<PopoverAnchorView | null>(null);
@@ -158,11 +162,18 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
       >
         <View style={styles.heroSection}>
           <View style={styles.heroHeaderRow}>
-            <Avatar name={vendor.name} size="lg" tone="action" />
+            <Avatar
+              name={vendor.name}
+              imageUri={vendor.avatarUri}
+              size="lg"
+              tone="action"
+            />
             <View style={styles.heroTextCol}>
               <Text style={styles.vendorName}>{vendor.name}</Text>
               {vendor.company ? <Text style={styles.companyName}>{vendor.company}</Text> : null}
-              <Text style={styles.memoryTag}>{vendor.memoryTag}</Text>
+              {vendor.memoryTag ? (
+                <Text style={styles.memoryTag}>{vendor.memoryTag}</Text>
+              ) : null}
             </View>
           </View>
 
@@ -176,13 +187,21 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
 
           <View style={styles.infoCard}>
             <View style={styles.infoRow}>
-              <MaterialIcons name="call" size={16} color={theme.colors.textInfo} />
+              <MaterialIcons name="call" size={16} color={theme.colors.actionBlue} />
               <Text style={styles.infoText}>{vendor.phone}</Text>
             </View>
-            <View style={styles.infoRow}>
-              <MaterialIcons name="badge" size={16} color={theme.colors.textInfo} />
-              <Text style={styles.infoText}>{formatGstinDisplay(vendor.gstin)}</Text>
-            </View>
+            {vendor.location ? (
+              <View style={styles.infoRow}>
+                <MaterialIcons name="location-on" size={16} color={theme.colors.actionBlue} />
+                <Text style={styles.infoText}>{vendor.location}</Text>
+              </View>
+            ) : null}
+            {vendor.email ? (
+              <View style={styles.infoRow}>
+                <MaterialIcons name="mail-outline" size={16} color={theme.colors.actionBlue} />
+                <Text style={styles.infoText}>{vendor.email}</Text>
+              </View>
+            ) : null}
           </View>
 
           <View style={styles.actionRow}>
@@ -222,132 +241,92 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
           </View>
         </View>
 
-        <View style={styles.tabsRow}>
-          <Pressable
-            accessibilityRole="tab"
-            accessibilityState={{ selected: activeTab === 'history' }}
-            onPress={() => setActiveTab('history')}
-            style={styles.tabButton}
-          >
-            <Text
+        <View style={styles.controlsBar}>
+          <View style={styles.filterToggleGroup}>
+            <Pressable
+              accessibilityRole="tab"
+              accessibilityState={{ selected: historyFilter === 'all' }}
+              onPress={() => setHistoryFilter('all')}
               style={[
-                styles.tabLabel,
-                activeTab === 'history' && styles.tabLabelActive,
+                styles.filterTogglePill,
+                historyFilter === 'all' && styles.filterTogglePillActive,
               ]}
             >
-              History
-            </Text>
-            <View
-              style={[
-                styles.tabIndicator,
-                activeTab === 'history' && styles.tabIndicatorActive,
-              ]}
-            />
-          </Pressable>
+              <Text
+                style={[
+                  styles.filterToggleLabel,
+                  historyFilter === 'all' && styles.filterToggleLabelActive,
+                ]}
+              >
+                All
+              </Text>
+            </Pressable>
 
-          <Pressable
-            accessibilityRole="tab"
-            accessibilityState={{ selected: activeTab === 'about' }}
-            onPress={() => setActiveTab('about')}
-            style={styles.tabButton}
-          >
-            <Text
+            <Pressable
+              accessibilityRole="tab"
+              accessibilityState={{ selected: historyFilter === 'chat' }}
+              onPress={() => setHistoryFilter('chat')}
               style={[
-                styles.tabLabel,
-                activeTab === 'about' && styles.tabLabelActive,
+                styles.filterTogglePill,
+                historyFilter === 'chat' && styles.filterTogglePillActive,
               ]}
             >
-              About
-            </Text>
-            <View
-              style={[
-                styles.tabIndicator,
-                activeTab === 'about' && styles.tabIndicatorActive,
-              ]}
-            />
-          </Pressable>
-        </View>
+              <Text
+                style={[
+                  styles.filterToggleLabel,
+                  historyFilter === 'chat' && styles.filterToggleLabelActive,
+                ]}
+              >
+                Chat
+              </Text>
+            </Pressable>
+          </View>
 
-        {activeTab === 'history' ? (
-          <View style={styles.timelineSection}>
-            <View style={styles.historySubHeader}>
+          <View style={styles.rightControls}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={openLogCallDialog}
+              style={({ pressed }) => [styles.logCallBtn, pressed && styles.logCallBtnPressed]}
+            >
+              <MaterialIcons name="add" size={16} color={theme.colors.actionBlue} />
+              <Text style={styles.logCallText}>Log</Text>
+            </Pressable>
+
+            {hasCallLogs ? (
               <Pressable
                 accessibilityRole="button"
-                onPress={openLogCallDialog}
-                style={({ pressed }) => [styles.logCallBtn, pressed && styles.logCallBtnPressed]}
+                onPress={openClearHistoryDialog}
+                style={({ pressed }) => [styles.clearAllBtn, pressed && styles.clearAllPressed]}
               >
-                <MaterialIcons name="add-call" size={16} color={theme.colors.actionBlue} />
-                <Text style={styles.logCallText}>Log Call</Text>
-              </Pressable>
-
-              {hasCallLogs ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleClearHistory}
-                  style={({ pressed }) => [styles.clearAllBtn, pressed && styles.clearAllPressed]}
-                >
-                  <Text style={styles.clearAllText}>Clear All</Text>
-                </Pressable>
-              ) : null}
-            </View>
-
-            {groupedLogs.length === 0 ? (
-              <Text style={styles.emptyHistoryText}>
-                No call history recorded yet.
-              </Text>
-            ) : (
-              groupedLogs.map((group) => (
-                <View key={group.dateGroup} style={styles.timelineGroup}>
-                  <DateSectionHeader title={group.dateGroup} variant="pill" />
-                  {group.entries.map((entry) => (
-                    <CallTimelineItem
-                      key={entry.id}
-                      entry={entry}
-                      onOpenAddNote={openAddNoteDialog}
-                      onOpenNoteOptions={openNoteOptions}
-                    />
-                  ))}
-                </View>
-              ))
-            )}
-          </View>
-        ) : (
-          <View style={styles.aboutSection}>
-            <View style={styles.aboutCard}>
-              {vendor.company ? (
-                <View style={styles.aboutRow}>
-                  <Text style={styles.aboutLabel}>Company</Text>
-                  <Text style={styles.aboutValue}>{vendor.company}</Text>
-                </View>
-              ) : null}
-              <View style={styles.aboutRow}>
-                <Text style={styles.aboutLabel}>Phone</Text>
-                <Text style={[styles.aboutValue, styles.aboutLink]}>{vendor.phone}</Text>
-              </View>
-              <View style={styles.aboutRow}>
-                <Text style={styles.aboutLabel}>GSTIN</Text>
-                <Text style={styles.aboutValue}>{vendor.gstin ?? 'Not provided'}</Text>
-              </View>
-            </View>
-
-            {vendor.location ? (
-              <Pressable
-                onPress={() => void handleOpenMaps()}
-                style={({ pressed }) => [styles.locationCard, pressed && styles.locationPressed]}
-              >
-                <View style={styles.locationIconRow}>
-                  <MaterialIcons
-                    name="location-on"
-                    size={20}
-                    color={theme.colors.actionBlue}
-                  />
-                  <Text style={styles.locationText}>{vendor.location}</Text>
-                </View>
-                <Text style={styles.openMapsText}>Open Maps</Text>
+                <Text style={styles.clearAllText}>Clear</Text>
               </Pressable>
             ) : null}
           </View>
-        )}
+        </View>
+
+        <View style={styles.timelineSection}>
+          {groupedLogs.length === 0 ? (
+            <Text style={styles.emptyHistoryText}>
+              {historyFilter === 'chat'
+                ? 'No chat notes recorded yet.'
+                : 'No call history recorded yet.'}
+            </Text>
+          ) : (
+            groupedLogs.map((group) => (
+              <View key={group.dateGroup} style={styles.timelineGroup}>
+                <DateSectionHeader title={group.dateGroup} variant="pill" />
+                {group.entries.map((entry) => (
+                  <CallTimelineItem
+                    key={entry.id}
+                    entry={entry}
+                    onOpenAddNote={openAddNoteDialog}
+                    onOpenNoteOptions={openNoteOptions}
+                  />
+                ))}
+              </View>
+            ))
+          )}
+        </View>
       </ScrollView>
 
       {toastMessage ? (
@@ -359,10 +338,11 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
       <AddVendorDialog
         visible={isEditVendorVisible}
         mode="edit"
+        vendorId={vendor.id}
         initialValues={{
-          name: vendor.name,
-          phone: vendor.phone,
-          memoryTag: vendor.memoryTag,
+          name: rawVendor?.name ?? vendor.name,
+          phone: rawVendor?.phone ?? vendor.phone,
+          memoryTag: rawVendor?.memoryTag ?? vendor.memoryTag,
         }}
         onClose={closeEditVendor}
         onSave={handleUpdateVendor}
@@ -397,6 +377,18 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
         anchorRect={noteOptionsTarget?.anchorRect}
         items={noteMenuItems}
         onClose={closeNoteOptions}
+      />
+
+      <ClearHistoryDialog
+        visible={isClearDialogVisible}
+        vendorName={vendor.name}
+        onCancel={closeClearHistoryDialog}
+        onDeleteCallLogsOnly={() => {
+          void handleClearCallLogsOnly();
+        }}
+        onDeleteAll={() => {
+          void handleClearAllHistory();
+        }}
       />
     </ScreenWrapper>
   );
@@ -486,29 +478,55 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: theme.spacing.spaceSm,
   },
-  tabsRow: {
+  controlsBar: {
     flexDirection: 'row',
-    gap: theme.spacing.spaceLg,
-    marginBottom: 0,
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.borderVariant30,
-  },
-  historySubHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: -4,
+    justifyContent: 'space-between',
+    paddingVertical: theme.spacing.spaceSm,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.borderVariant30,
+    gap: theme.spacing.spaceSm,
+  },
+  filterToggleGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: theme.colors.surfaceSubtle,
+    borderRadius: theme.radii.full,
+    padding: 3,
+    gap: 2,
+  },
+  filterTogglePill: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: theme.radii.full,
+  },
+  filterTogglePillActive: {
+    backgroundColor: theme.colors.surfaceCard,
+    ...theme.shadows.level1,
+  },
+  filterToggleLabel: {
+    ...theme.typography.labelMd,
+    color: theme.colors.textMuted,
+  },
+  filterToggleLabelActive: {
+    color: theme.colors.actionBlue,
+    fontWeight: '700',
+  },
+  rightControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   logCallBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: theme.spacing.gutterSm,
+    gap: 4,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: theme.radii.full,
     backgroundColor: theme.colors.surfaceCard,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderWidth: 1.5,
+    borderColor: theme.colors.actionBlue,
   },
   logCallBtnPressed: {
     backgroundColor: theme.colors.primaryFixed,
@@ -516,10 +534,11 @@ const styles = StyleSheet.create({
   logCallText: {
     ...theme.typography.labelMd,
     color: theme.colors.actionBlue,
+    fontWeight: '700',
   },
   clearAllBtn: {
-    paddingHorizontal: theme.spacing.spaceSm,
-    paddingVertical: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
     borderRadius: theme.radii.full,
   },
   clearAllPressed: {
@@ -529,113 +548,21 @@ const styles = StyleSheet.create({
     ...theme.typography.labelMd,
     color: theme.colors.textMuted,
   },
-  tabButton: {
-    paddingVertical: 10,
-    alignItems: 'center',
-    gap: 8,
-  },
-  tabLabel: {
-    ...theme.typography.labelLg,
-    color: theme.colors.textSecondary,
-  },
-  tabLabelActive: {
-    color: theme.colors.actionBlue,
-  },
-  tabIndicator: {
-    height: 2,
-    width: '100%',
-    minWidth: 52,
-    borderRadius: theme.radii.full,
-    backgroundColor: theme.colors.transparent,
-  },
-  tabIndicatorActive: {
-    backgroundColor: theme.colors.actionBlue,
-  },
   timelineSection: {
     flexGrow: 1,
-    backgroundColor: theme.colors.surfaceTimeline,
-    marginHorizontal: -theme.spacing.margin,
-    paddingHorizontal: theme.spacing.margin,
-    paddingTop: theme.spacing.spaceMd,
+    backgroundColor: theme.colors.surfaceCard,
+    paddingTop: theme.spacing.spaceSm,
     paddingBottom: theme.spacing.spaceXl,
     gap: theme.spacing.spaceMd,
   },
   timelineGroup: {
-    gap: 8,
+    gap: 2,
   },
   emptyHistoryText: {
     ...theme.typography.bodyMd,
     color: theme.colors.textMuted,
     textAlign: 'center',
     paddingVertical: theme.spacing.spaceLg,
-  },
-  aboutSection: {
-    paddingTop: theme.spacing.spaceMd,
-    paddingBottom: theme.spacing.spaceXl,
-    gap: theme.spacing.spaceMd,
-  },
-  aboutCard: {
-    backgroundColor: theme.colors.surfaceSubtle,
-    borderRadius: theme.radii.md,
-    padding: theme.spacing.spaceMd,
-    gap: theme.spacing.spaceMd,
-  },
-  aboutRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: theme.spacing.spaceSm,
-  },
-  aboutLabel: {
-    ...theme.typography.labelMd,
-    color: theme.colors.textSecondary,
-  },
-  aboutValue: {
-    ...theme.typography.bodyMd,
-    fontWeight: '500',
-    color: theme.colors.textPrimary,
-    flexShrink: 1,
-    textAlign: 'right',
-  },
-  aboutLink: {
-    color: theme.colors.secondary,
-  },
-  termsPill: {
-    backgroundColor: theme.colors.surfaceCard,
-    borderRadius: theme.radii.full,
-    paddingHorizontal: 10,
-    paddingVertical: 3,
-  },
-  termsText: {
-    ...theme.typography.labelSm,
-    color: theme.colors.textSecondary,
-  },
-  locationCard: {
-    backgroundColor: theme.colors.surfaceSubtle,
-    borderRadius: theme.radii.md,
-    padding: theme.spacing.spaceMd,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: theme.spacing.spaceSm,
-  },
-  locationPressed: {
-    backgroundColor: theme.colors.surfaceElevated,
-  },
-  locationIconRow: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.spacing.spaceSm,
-  },
-  locationText: {
-    ...theme.typography.bodySm,
-    color: theme.colors.textSecondary,
-    flexShrink: 1,
-  },
-  openMapsText: {
-    ...theme.typography.labelSm,
-    color: theme.colors.secondary,
   },
   toastWrapper: {
     position: 'absolute',

@@ -30,7 +30,6 @@ export interface CallerDirectoryEntry {
   category: string;
   location: string;
   memoryTag: string;
-  gstin: string;
   lastNoteSnippet: string | null;
   lastCallSummary: string;
   phoneDisplay: string;
@@ -47,7 +46,6 @@ interface RawVendorRow {
   phone_e164: string;
   phone_int64: number;
   services_json: string;
-  gstin: string | null;
   last_note_snippet: string | null;
   avatar_tone: string | null;
   location: string | null;
@@ -98,7 +96,6 @@ function mapVendorRow(
     memoryTag: row.memory_tag ?? row.name.toLowerCase(),
     category: row.category ?? undefined,
     services: parseServicesJson(row.services_json),
-    gstin: row.gstin ?? undefined,
     phone: row.phone_raw,
     phoneE164: row.phone_e164,
     phoneInt64: String(row.phone_int64),
@@ -114,6 +111,47 @@ function mapVendorRow(
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+export class DuplicateVendorPhoneError extends Error {
+  public readonly existingVendorName: string;
+
+  constructor(existingVendorName: string) {
+    super(`This phone number is already saved for ${existingVendorName}.`);
+    this.name = 'DuplicateVendorPhoneError';
+    this.existingVendorName = existingVendorName;
+  }
+}
+
+async function assertUniqueActiveVendorPhone(
+  txn: {
+    getFirstAsync: <T>(source: string, ...params: (string | number | null)[]) => Promise<T | null>;
+  },
+  phoneInt64Num: number,
+  excludeVendorId?: string
+): Promise<void> {
+  if (phoneInt64Num <= 0) {
+    return;
+  }
+
+  const duplicate = excludeVendorId
+    ? await txn.getFirstAsync<{ id: string; name: string }>(
+        `SELECT id, name FROM vendors
+         WHERE phone_int64 = ? AND id != ? AND deleted_at IS NULL
+         LIMIT 1`,
+        phoneInt64Num,
+        excludeVendorId
+      )
+    : await txn.getFirstAsync<{ id: string; name: string }>(
+        `SELECT id, name FROM vendors
+         WHERE phone_int64 = ? AND deleted_at IS NULL
+         LIMIT 1`,
+        phoneInt64Num
+      );
+
+  if (duplicate) {
+    throw new DuplicateVendorPhoneError(duplicate.name);
+  }
 }
 
 export const vendorRepo = {
@@ -182,20 +220,21 @@ export const vendorRepo = {
     const companyName = input.company?.trim() || null;
     const memoryTag = trimmedTag.length > 0 ? trimmedTag : trimmedName.toLowerCase();
     const services = input.services && input.services.length > 0 ? input.services : [];
-    const gstin = input.gstin?.trim().toUpperCase() || null;
     const avatarTone = getAvatarToneForIndex(currentCount);
     const vendorId = generateUuid();
     const now = new Date().toISOString();
     const phoneInt64Num = Number(normalized.int64String || '0');
 
     await runWriteTransaction(async (txn) => {
+      await assertUniqueActiveVendorPhone(txn, phoneInt64Num);
+
       await txn.runAsync(
         `INSERT INTO vendors (
            id, user_id, name, company_name, memory_tag, category,
-           phone_raw, phone_e164, phone_int64, services_json, gstin,
+           phone_raw, phone_e164, phone_int64, services_json,
            last_note_snippet, avatar_tone, location, payment_terms,
            sync_status, deleted_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, 'PENDING', NULL, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, 'PENDING', NULL, ?, ?)`,
         vendorId,
         userId,
         trimmedName,
@@ -206,7 +245,6 @@ export const vendorRepo = {
         normalized.e164,
         phoneInt64Num,
         JSON.stringify(services),
-        gstin,
         avatarTone,
         now,
         now
@@ -225,7 +263,6 @@ export const vendorRepo = {
             memoryTag,
             category: input.category?.trim() ?? null,
             phoneRaw: normalized.display,
-            gstin,
           },
         },
         createdAt: now,
@@ -244,7 +281,6 @@ export const vendorRepo = {
       memoryTag,
       category: input.category?.trim(),
       services,
-      gstin: gstin ?? undefined,
       phone: normalized.display,
       phoneE164: normalized.e164,
       phoneInt64: normalized.int64String,
@@ -284,6 +320,8 @@ export const vendorRepo = {
     const phoneInt64Num = Number(normalized.int64String || '0');
 
     await runWriteTransaction(async (txn) => {
+      await assertUniqueActiveVendorPhone(txn, phoneInt64Num, vendorId);
+
       await txn.runAsync(
         `UPDATE vendors
          SET name = ?,
@@ -316,7 +354,6 @@ export const vendorRepo = {
             memoryTag,
             category: existingRow.category,
             phoneRaw: normalized.display,
-            gstin: existingRow.gstin,
           },
         },
         createdAt: now,
@@ -518,10 +555,10 @@ export const vendorRepo = {
         await txn.runAsync(
           `INSERT INTO vendors (
              id, user_id, name, company_name, memory_tag, category,
-             phone_raw, phone_e164, phone_int64, services_json, gstin,
+             phone_raw, phone_e164, phone_int64, services_json,
              last_note_snippet, avatar_tone, location, payment_terms,
              sync_status, deleted_at, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, 'SYNCED', ?, ?, ?)
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, 'SYNCED', ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              company_name = excluded.company_name,
@@ -531,7 +568,6 @@ export const vendorRepo = {
              phone_e164 = excluded.phone_e164,
              phone_int64 = excluded.phone_int64,
              services_json = excluded.services_json,
-             gstin = excluded.gstin,
              sync_status = 'SYNCED',
              deleted_at = excluded.deleted_at,
              updated_at = excluded.updated_at
@@ -546,7 +582,6 @@ export const vendorRepo = {
           dto.phoneE164,
           phoneInt64Num,
           JSON.stringify(services),
-          dto.gstin,
           tone,
           dto.deletedAt,
           dto.createdAt,
@@ -583,12 +618,11 @@ export const vendorRepo = {
       category: string | null;
       location: string | null;
       services_json: string;
-      gstin: string | null;
       last_note_snippet: string | null;
       phone_raw: string;
       phone_int64: number;
     }>(
-      `SELECT id, name, company_name, memory_tag, category, location, services_json, gstin, last_note_snippet, phone_raw, phone_int64
+      `SELECT id, name, company_name, memory_tag, category, location, services_json, last_note_snippet, phone_raw, phone_int64
        FROM vendors
        WHERE deleted_at IS NULL AND phone_int64 > 0`
     );
@@ -647,7 +681,6 @@ export const vendorRepo = {
           category: categoryText,
           location: row.location ?? '',
           memoryTag: row.memory_tag ?? row.name.toLowerCase(),
-          gstin: row.gstin ?? '',
           lastNoteSnippet: row.last_note_snippet,
           lastCallSummary: latestCallSummaryMap.get(row.id) ?? '',
           phoneDisplay: row.phone_raw,

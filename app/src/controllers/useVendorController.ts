@@ -1,6 +1,6 @@
 import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Linking } from 'react-native';
+import { Alert } from 'react-native';
 
 import type { PopoverAnchorRect } from '../components/PopoverMenu';
 import type { LogCallFormResult } from '../components/vendor/LogCallDialog';
@@ -9,6 +9,12 @@ import type { DateGroup, UpdateVendorInput, Vendor } from '../models/Vendor';
 import { useVendorStore } from '../store/useVendorStore';
 import { SyncManager } from '../sync/SyncManager';
 import {
+  type DeviceContactDetails,
+  findMatchingDeviceContactForVendor,
+  mergeDeviceContactWithVendor,
+  type MergedVendorProfile,
+} from '../utils/contactMerge';
+import {
   copyTextToClipboard,
   formatVendorShareMessage,
   openPhoneCall,
@@ -16,7 +22,7 @@ import {
   shareTextContent,
 } from '../utils/linking';
 
-export type VendorDetailsTab = 'history' | 'about';
+export type HistoryFilter = 'all' | 'chat';
 
 export interface GroupedCallLogs {
   dateGroup: DateGroup;
@@ -41,16 +47,19 @@ export interface NoteOptionsTarget {
 const GROUP_ORDER: readonly DateGroup[] = ['TODAY', 'YESTERDAY', 'EARLIER'];
 
 export interface VendorControllerResult {
-  vendor: Vendor | undefined;
-  activeTab: VendorDetailsTab;
+  vendor: MergedVendorProfile | undefined;
+  rawVendor: Vendor | undefined;
+  historyFilter: HistoryFilter;
   groupedLogs: GroupedCallLogs[];
   hasCallLogs: boolean;
+  hasChatLogs: boolean;
   isEditVendorVisible: boolean;
   isLogCallVisible: boolean;
+  isClearDialogVisible: boolean;
   noteDialogState: NoteDialogState | null;
   noteOptionsTarget: NoteOptionsTarget | null;
   toastMessage: string | null;
-  setActiveTab: (tab: VendorDetailsTab) => void;
+  setHistoryFilter: (filter: HistoryFilter) => void;
   openEditVendor: () => void;
   closeEditVendor: () => void;
   openLogCallDialog: () => void;
@@ -71,11 +80,13 @@ export interface VendorControllerResult {
   handleChooseDeleteNote: () => void;
   closeNoteDialog: () => void;
   handleSaveNote: (text: string) => void;
-  handleClearHistory: () => void;
+  openClearHistoryDialog: () => void;
+  closeClearHistoryDialog: () => void;
+  handleClearCallLogsOnly: () => Promise<void>;
+  handleClearAllHistory: () => Promise<void>;
   handleCall: () => Promise<void>;
   handleWhatsApp: () => Promise<void>;
   handleShare: () => Promise<void>;
-  handleOpenMaps: () => Promise<void>;
 }
 
 export function useVendorController(vendorId: string): VendorControllerResult {
@@ -83,20 +94,25 @@ export function useVendorController(vendorId: string): VendorControllerResult {
   const callLogsMap = useVendorStore((state) => state.callLogsByVendor);
   const updateVendor = useVendorStore((state) => state.updateVendor);
   const deleteVendors = useVendorStore((state) => state.deleteVendors);
+  const clearVendorEmptyCallLogs = useVendorStore(
+    (state) => state.clearVendorEmptyCallLogs
+  );
   const clearVendorCallLogs = useVendorStore((state) => state.clearVendorCallLogs);
   const recordVendorCall = useVendorStore((state) => state.recordVendorCall);
   const addCallNote = useVendorStore((state) => state.addCallNote);
   const updateCallNote = useVendorStore((state) => state.updateCallNote);
   const deleteCallNote = useVendorStore((state) => state.deleteCallNote);
 
-  const [activeTab, setActiveTab] = useState<VendorDetailsTab>('history');
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
   const [isEditVendorVisible, setIsEditVendorVisible] = useState(false);
   const [isLogCallVisible, setIsLogCallVisible] = useState(false);
+  const [isClearDialogVisible, setIsClearDialogVisible] = useState(false);
   const [noteDialogState, setNoteDialogState] = useState<NoteDialogState | null>(null);
   const [noteOptionsTarget, setNoteOptionsTarget] = useState<NoteOptionsTarget | null>(
     null
   );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [deviceContact, setDeviceContact] = useState<DeviceContactDetails | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((message: string) => {
@@ -109,10 +125,27 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     }, 2200);
   }, []);
 
-  useFocusEffect(
-    useCallback(() => {
-      void SyncManager.syncNow();
-    }, [])
+  const rawVendor = useMemo(
+    () => vendors.find((item) => item.id === vendorId),
+    [vendors, vendorId]
+  );
+
+  const vendorPhoneKey = rawVendor?.phoneInt64 ?? '';
+  const vendorPhoneRaw = rawVendor?.phone ?? '';
+
+  const refreshMergedDeviceContact = useCallback(
+    async (forceRefresh: boolean = false) => {
+      if (!vendorPhoneKey && !vendorPhoneRaw) {
+        setDeviceContact(null);
+        return;
+      }
+      const match = await findMatchingDeviceContactForVendor(
+        { phone: vendorPhoneRaw, phoneInt64: vendorPhoneKey },
+        { forceRefresh }
+      );
+      setDeviceContact(match);
+    },
+    [vendorPhoneKey, vendorPhoneRaw]
   );
 
   useEffect(() => {
@@ -123,28 +156,66 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    const load = async (): Promise<void> => {
+      if (!vendorPhoneKey && !vendorPhoneRaw) {
+        if (!cancelled) {
+          setDeviceContact(null);
+        }
+        return;
+      }
+      const match = await findMatchingDeviceContactForVendor({
+        phone: vendorPhoneRaw,
+        phoneInt64: vendorPhoneKey,
+      });
+      if (!cancelled) {
+        setDeviceContact(match);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [vendorPhoneKey, vendorPhoneRaw]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshMergedDeviceContact(true);
+      void SyncManager.syncNow();
+    }, [refreshMergedDeviceContact])
+  );
+
   const vendor = useMemo(
-    () => vendors.find((item) => item.id === vendorId),
-    [vendors, vendorId]
+    () => (rawVendor ? mergeDeviceContactWithVendor(rawVendor, deviceContact) : undefined),
+    [deviceContact, rawVendor]
+  );
+
+  const allLogs = useMemo(() => callLogsMap[vendorId] ?? [], [callLogsMap, vendorId]);
+  const hasCallLogs = allLogs.length > 0;
+  const hasChatLogs = useMemo(
+    () => allLogs.some((entry) => entry.notes.length > 0),
+    [allLogs]
   );
 
   const groupedLogs = useMemo<GroupedCallLogs[]>(() => {
-    const logs = callLogsMap[vendorId] ?? [];
+    const filtered =
+      historyFilter === 'chat'
+        ? allLogs.filter((entry) => entry.notes.length > 0)
+        : allLogs;
     const buckets: Record<DateGroup, CallLogEntry[]> = {
       TODAY: [],
       YESTERDAY: [],
       EARLIER: [],
     };
-    for (const log of logs) {
+    for (const log of filtered) {
       buckets[log.dateGroup].push(log);
     }
     return GROUP_ORDER.filter((group) => buckets[group].length > 0).map((group) => ({
       dateGroup: group,
       entries: buckets[group],
     }));
-  }, [callLogsMap, vendorId]);
-
-  const hasCallLogs = groupedLogs.length > 0;
+  }, [allLogs, historyFilter]);
 
   const openEditVendor = useCallback(() => {
     setIsEditVendorVisible(true);
@@ -302,26 +373,30 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     [addCallNote, noteDialogState, showToast, updateCallNote, vendorId]
   );
 
-  const handleClearHistory = useCallback(() => {
+  const openClearHistoryDialog = useCallback(() => {
     if (!hasCallLogs) {
       return;
     }
-    Alert.alert(
-      'Clear Call History?',
-      'Remove all call logs and notes for this vendor?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Clear All',
-          style: 'destructive',
-          onPress: () => {
-            clearVendorCallLogs(vendorId);
-            showToast('Call history cleared');
-          },
-        },
-      ]
+    setIsClearDialogVisible(true);
+  }, [hasCallLogs]);
+
+  const closeClearHistoryDialog = useCallback(() => {
+    setIsClearDialogVisible(false);
+  }, []);
+
+  const handleClearCallLogsOnly = useCallback(async () => {
+    setIsClearDialogVisible(false);
+    const clearedCount = await clearVendorEmptyCallLogs(vendorId);
+    showToast(
+      clearedCount > 0 ? 'Call logs cleared (chats kept)' : 'No empty call logs to clear'
     );
-  }, [clearVendorCallLogs, hasCallLogs, showToast, vendorId]);
+  }, [clearVendorEmptyCallLogs, showToast, vendorId]);
+
+  const handleClearAllHistory = useCallback(async () => {
+    setIsClearDialogVisible(false);
+    await clearVendorCallLogs(vendorId);
+    showToast('All history cleared');
+  }, [clearVendorCallLogs, showToast, vendorId]);
 
   const handleCall = useCallback(async () => {
     if (!vendor) {
@@ -349,29 +424,20 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     await shareTextContent(vendor.name, formatVendorShareMessage(vendor));
   }, [vendor]);
 
-  const handleOpenMaps = useCallback(async () => {
-    if (!vendor?.location) {
-      return;
-    }
-    const mapsUrl = `https://maps.google.com/?q=${encodeURIComponent(vendor.location)}`;
-    try {
-      await Linking.openURL(mapsUrl);
-    } catch {
-      showToast(vendor.location);
-    }
-  }, [showToast, vendor]);
-
   return {
     vendor,
-    activeTab,
+    rawVendor,
+    historyFilter,
     groupedLogs,
     hasCallLogs,
+    hasChatLogs,
     isEditVendorVisible,
     isLogCallVisible,
+    isClearDialogVisible,
     noteDialogState,
     noteOptionsTarget,
     toastMessage,
-    setActiveTab,
+    setHistoryFilter,
     openEditVendor,
     closeEditVendor,
     openLogCallDialog,
@@ -387,10 +453,12 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     handleChooseDeleteNote,
     closeNoteDialog,
     handleSaveNote,
-    handleClearHistory,
+    openClearHistoryDialog,
+    closeClearHistoryDialog,
+    handleClearCallLogsOnly,
+    handleClearAllHistory,
     handleCall,
     handleWhatsApp,
     handleShare,
-    handleOpenMaps,
   };
 }

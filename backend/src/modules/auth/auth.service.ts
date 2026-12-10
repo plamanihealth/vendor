@@ -78,9 +78,6 @@ export class AuthService {
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.companyName !== undefined ? { companyName: input.companyName } : {}),
       ...(input.phone !== undefined ? { phone: input.phone } : {}),
-      ...(input.gstin !== undefined
-        ? { gstin: input.gstin && input.gstin.length > 0 ? input.gstin : null }
-        : {}),
       ...(input.services !== undefined ? { services: input.services } : {}),
     });
 

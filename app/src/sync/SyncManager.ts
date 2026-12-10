@@ -116,6 +116,7 @@ class SyncManagerImpl {
   private reconnectRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private netInfoUnsubscribe: NetInfoSubscription | null = null;
   private appStateSubscription: NativeEventSubscription | null = null;
+  private callerIdCallsUnsubscribe: (() => void) | null = null;
   private callbacks: SyncListenerCallbacks = {};
 
   private beginSyncUiState(): void {
@@ -342,7 +343,6 @@ class SyncManagerImpl {
         name?: string;
         companyName?: string | null;
         phone?: string | null;
-        gstin?: string | null;
         services?: string[];
       }>(row.payloadJson);
 
@@ -350,10 +350,10 @@ class SyncManagerImpl {
         name: payload.name,
         companyName: payload.companyName,
         phone: payload.phone,
-        gstin: payload.gstin,
         services: payload.services,
       });
       const syncedUser = mapApiUserToUser(response.user);
+      await profileRepo.markProfileSynced(syncedUser.id);
       await profileRepo.upsertSyncedProfile(syncedUser);
       await deleteOutboxItems([row.id]);
       this.callbacks.onProfileSynced?.(syncedUser);
@@ -506,7 +506,6 @@ class SyncManagerImpl {
         memoryTag?: string | null;
         category?: string | null;
         phoneRaw: string;
-        gstin?: string | null;
       }>(row)
     );
 
@@ -716,6 +715,10 @@ class SyncManagerImpl {
         }
       }
     );
+
+    this.callerIdCallsUnsubscribe = CallerIdBridge.subscribeCompletedCalls(() => {
+      void this.syncNow();
+    });
   }
 
   stopListeners(): void {
@@ -727,6 +730,10 @@ class SyncManagerImpl {
     if (this.appStateSubscription) {
       this.appStateSubscription.remove();
       this.appStateSubscription = null;
+    }
+    if (this.callerIdCallsUnsubscribe) {
+      this.callerIdCallsUnsubscribe();
+      this.callerIdCallsUnsubscribe = null;
     }
   }
 }

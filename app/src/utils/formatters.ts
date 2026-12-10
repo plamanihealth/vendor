@@ -122,11 +122,3 @@ export function formatDurationLabel(
   }
   return `${mins}m ${secs}s`;
 }
-
-/**
- * Formats a subtle helper label for GSTIN display.
- */
-export function formatGstinDisplay(gstin?: string): string {
-  const cleaned = gstin?.trim().toUpperCase();
-  return cleaned && cleaned.length > 0 ? `GSTIN: ${cleaned}` : 'GSTIN: Not provided';
-}

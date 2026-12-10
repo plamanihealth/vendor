@@ -1,10 +1,13 @@
 import { isErrorWithCode, statusCodes } from '@react-native-google-signin/google-signin';
-import * as Contacts from 'expo-contacts';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Linking, PermissionsAndroid, Platform } from 'react-native';
+import { Alert } from 'react-native';
 
 import { authRepository } from '../repositories/AuthRepository';
 import { useAuthStore } from '../store/useAuthStore';
+import {
+  openDevicePermissionSettings,
+  runOnboardingPermissionChain,
+} from '../utils/callerIdPermissions';
 
 export function useSplashTimer(onFinish: () => void, delayMs: number = 1800): void {
   useEffect(() => {
@@ -28,35 +31,6 @@ export interface ConsentControllerResult {
   handleOpenPrivacyInfo: (topic: 'privacy' | 'data') => void;
 }
 
-interface PhonePermissionCheckResult {
-  granted: boolean;
-  canAskAgain: boolean;
-}
-
-async function requestPhonePermissions(): Promise<PhonePermissionCheckResult> {
-  if (Platform.OS !== 'android') {
-    return { granted: true, canAskAgain: true };
-  }
-
-  const results = await PermissionsAndroid.requestMultiple([
-    PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE,
-    PermissionsAndroid.PERMISSIONS.READ_CALL_LOG,
-  ]);
-
-  const phoneStateResult = results[PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE];
-  const callLogResult = results[PermissionsAndroid.PERMISSIONS.READ_CALL_LOG];
-
-  const granted =
-    phoneStateResult === PermissionsAndroid.RESULTS.GRANTED &&
-    callLogResult === PermissionsAndroid.RESULTS.GRANTED;
-
-  const canAskAgain =
-    phoneStateResult !== PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN &&
-    callLogResult !== PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN;
-
-  return { granted, canAskAgain };
-}
-
 export function useConsentController(onProceed: () => void): ConsentControllerResult {
   const acceptConsent = useAuthStore((state) => state.acceptConsent);
   const [isRequesting, setIsRequesting] = useState(false);
@@ -71,20 +45,14 @@ export function useConsentController(onProceed: () => void): ConsentControllerRe
     setPermissionError(null);
 
     try {
-      const contactsResponse = await Contacts.requestPermissionsAsync();
-      const phoneResponse = await requestPhonePermissions();
+      const outcome = await runOnboardingPermissionChain();
 
-      const contactsGranted = contactsResponse.status === 'granted';
-      const allGranted = contactsGranted && phoneResponse.granted;
-
-      if (!allGranted) {
-        const canAskAgain =
-          contactsResponse.canAskAgain !== false && phoneResponse.canAskAgain;
-
+      if (!outcome.granted) {
         setPermissionError({
           message:
+            outcome.errorMessage ??
             'Contacts & Phone permissions are required to identify incoming vendor calls and sync your B2B directory.',
-          canAskAgain,
+          canAskAgain: outcome.canAskAgain,
         });
         return;
       }
@@ -104,11 +72,11 @@ export function useConsentController(onProceed: () => void): ConsentControllerRe
 
   const handleOpenSettings = useCallback(async () => {
     try {
-      await Linking.openSettings();
+      await openDevicePermissionSettings();
     } catch {
       Alert.alert(
         'Open Settings',
-        'Please enable Contacts and Phone permissions for Plamani in your device settings.'
+        'Please enable Contacts, Phone, and Call Log permissions for Plamani in your device settings.'
       );
     }
   }, []);

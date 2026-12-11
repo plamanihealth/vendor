@@ -348,7 +348,8 @@ object CallerIdOverlayManager {
                 )
                 val cursor = db.rawQuery(
                     """
-                    SELECT v.id, v.name, v.company_name, v.category, v.location, v.memory_tag, v.last_note_snippet, v.phone_raw, v.phone_int64
+                    SELECT v.id, v.name, v.company_name, v.category, v.location, v.memory_tag, v.last_note_snippet, v.phone_raw, v.phone_int64,
+                           v.owner_name, v.owner_company_name, v.owner_services_json
                     FROM vendors v
                     WHERE v.deleted_at IS NULL
                       AND (
@@ -362,11 +363,17 @@ object CallerIdOverlayManager {
                 cursor.use { c ->
                     if (c.moveToFirst()) {
                         val int64Val = c.getString(8) ?: normalizedInt64
+                        val ownerName = c.getString(9)?.trim() ?: ""
+                        val ownerCompany = c.getString(10)?.trim() ?: ""
+                        val ownerServicesText = parseServicesJsonAsString(c.getString(11))
+                        val vendorName = c.getString(1)?.trim().orEmpty().ifEmpty { ownerName }.ifEmpty { "Vendor" }
+                        val vendorCompany = c.getString(2)?.trim().orEmpty().ifEmpty { ownerCompany }
+                        val vendorCategory = c.getString(3)?.trim().orEmpty().ifEmpty { ownerServicesText }
                         return MatchedVendor(
                             id = c.getString(0) ?: "",
-                            name = c.getString(1) ?: "Vendor",
-                            company = c.getString(2) ?: "",
-                            category = c.getString(3) ?: "",
+                            name = vendorName,
+                            company = vendorCompany,
+                            category = vendorCategory,
                             location = c.getString(4) ?: "",
                             memoryTag = c.getString(5) ?: "",
                             lastNoteSnippet = c.getString(6) ?: "",
@@ -387,6 +394,25 @@ object CallerIdOverlayManager {
         }
 
         return null
+    }
+
+    private fun parseServicesJsonAsString(raw: String?): String {
+        if (raw.isNullOrBlank()) {
+            return ""
+        }
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i, "").trim()
+                if (item.isNotEmpty()) {
+                    list.add(item)
+                }
+            }
+            list.joinToString(", ")
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     fun handleNumberDetected(

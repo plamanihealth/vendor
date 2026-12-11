@@ -33,3 +33,16 @@ export function normalizePhoneToE164(rawPhone: string): NormalizedPhoneRecord {
     phoneInt64: BigInt(normalizedDigits),
   };
 }
+
+export function tryNormalizePhoneToInt64(
+  rawPhone: string | null | undefined
+): bigint | null {
+  if (!rawPhone || rawPhone.trim().length === 0) {
+    return null;
+  }
+  try {
+    return normalizePhoneToE164(rawPhone).phoneInt64;
+  } catch {
+    return null;
+  }
+}

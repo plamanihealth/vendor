@@ -16,6 +16,13 @@ export interface SerializedUser {
   updatedAt: string;
 }
 
+export interface SerializedOwnerPublicProfile {
+  name: string;
+  companyName: string | null;
+  services: string[];
+  avatarUrl: string | null;
+}
+
 export interface SerializedVendor {
   id: string;
   userId: string;
@@ -26,6 +33,7 @@ export interface SerializedVendor {
   phoneRaw: string;
   phoneE164: string;
   phoneInt64: string;
+  ownerProfile: SerializedOwnerPublicProfile | null;
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -75,7 +83,10 @@ export function serializeUser(user: User): SerializedUser {
   };
 }
 
-export function serializeVendor(vendor: Vendor): SerializedVendor {
+export function serializeVendor(
+  vendor: Vendor,
+  ownerProfile: SerializedOwnerPublicProfile | null = null
+): SerializedVendor {
   return {
     id: vendor.id,
     userId: vendor.userId,
@@ -86,6 +97,7 @@ export function serializeVendor(vendor: Vendor): SerializedVendor {
     phoneRaw: vendor.phoneRaw,
     phoneE164: vendor.phoneE164,
     phoneInt64: vendor.phoneInt64.toString(),
+    ownerProfile,
     deletedAt: vendor.deletedAt ? vendor.deletedAt.toISOString() : null,
     createdAt: vendor.createdAt.toISOString(),
     updatedAt: vendor.updatedAt.toISOString(),

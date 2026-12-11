@@ -7,6 +7,11 @@ import type {
   Vendor,
 } from '../models/Vendor';
 import {
+  type ContactIndexCache,
+  matchDeviceContactFromIndex,
+  mergeDeviceContactWithVendor,
+} from '../utils/contactMerge';
+import {
   formatDateGroupFromIso,
   formatTimeLabelFromIso,
   getAvatarToneForIndex,
@@ -50,6 +55,10 @@ interface RawVendorRow {
   avatar_tone: string | null;
   location: string | null;
   payment_terms: string | null;
+  owner_name: string | null;
+  owner_company_name: string | null;
+  owner_services_json: string | null;
+  owner_avatar_url: string | null;
   sync_status: string;
   deleted_at: string | null;
   created_at: string;
@@ -87,6 +96,12 @@ function mapVendorRow(
     : ('outgoing' as CallDirection);
   const lastCallTime = latestCall ? formatTimeLabelFromIso(latestCall.called_at) : '';
   const dateGroup = latestCall ? formatDateGroupFromIso(latestCall.called_at) : 'TODAY';
+  const ownerServices = parseServicesJson(row.owner_services_json ?? '[]');
+  const hasOwnerProfile =
+    row.owner_name !== null ||
+    row.owner_company_name !== null ||
+    ownerServices.length > 0 ||
+    row.owner_avatar_url !== null;
 
   return {
     id: row.id,
@@ -106,6 +121,14 @@ function mapVendorRow(
     avatarTone: tone,
     location: row.location ?? undefined,
     paymentTerms: row.payment_terms ?? undefined,
+    ownerProfile: hasOwnerProfile
+      ? {
+          name: row.owner_name ?? '',
+          companyName: row.owner_company_name,
+          services: ownerServices,
+          avatarUrl: row.owner_avatar_url,
+        }
+      : null,
     syncStatus: row.sync_status as SyncStatus,
     deletedAt: row.deleted_at,
     createdAt: row.created_at,
@@ -551,14 +574,19 @@ export const vendorRepo = {
         const services = dto.category ? [dto.category] : [];
         const phoneInt64Num = Number(dto.phoneInt64 || '0');
         const tone = getAvatarToneForIndex(i);
+        const ownerName = dto.ownerProfile?.name ?? null;
+        const ownerCompany = dto.ownerProfile?.companyName ?? null;
+        const ownerServicesJson = JSON.stringify(dto.ownerProfile?.services ?? []);
+        const ownerAvatar = dto.ownerProfile?.avatarUrl ?? null;
 
         await txn.runAsync(
           `INSERT INTO vendors (
              id, user_id, name, company_name, memory_tag, category,
              phone_raw, phone_e164, phone_int64, services_json,
              last_note_snippet, avatar_tone, location, payment_terms,
+             owner_name, owner_company_name, owner_services_json, owner_avatar_url,
              sync_status, deleted_at, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, 'SYNCED', ?, ?, ?)
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?, ?, ?, 'SYNCED', ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              company_name = excluded.company_name,
@@ -568,6 +596,10 @@ export const vendorRepo = {
              phone_e164 = excluded.phone_e164,
              phone_int64 = excluded.phone_int64,
              services_json = excluded.services_json,
+             owner_name = excluded.owner_name,
+             owner_company_name = excluded.owner_company_name,
+             owner_services_json = excluded.owner_services_json,
+             owner_avatar_url = excluded.owner_avatar_url,
              sync_status = 'SYNCED',
              deleted_at = excluded.deleted_at,
              updated_at = excluded.updated_at
@@ -583,6 +615,10 @@ export const vendorRepo = {
           phoneInt64Num,
           JSON.stringify(services),
           tone,
+          ownerName,
+          ownerCompany,
+          ownerServicesJson,
+          ownerAvatar,
           dto.deletedAt,
           dto.createdAt,
           dto.updatedAt
@@ -592,6 +628,35 @@ export const vendorRepo = {
 
     await runSerializedDbWrite(async (dbWrite) => {
       await dbWrite.runAsync('PRAGMA wal_checkpoint(PASSIVE);');
+    });
+  },
+
+  async syncServerOwnerProfiles(serverVendors: ApiVendorDto[]): Promise<void> {
+    if (serverVendors.length === 0) {
+      return;
+    }
+
+    await runWriteTransaction(async (txn) => {
+      for (const dto of serverVendors) {
+        const ownerName = dto.ownerProfile?.name ?? null;
+        const ownerCompany = dto.ownerProfile?.companyName ?? null;
+        const ownerServicesJson = JSON.stringify(dto.ownerProfile?.services ?? []);
+        const ownerAvatar = dto.ownerProfile?.avatarUrl ?? null;
+
+        await txn.runAsync(
+          `UPDATE vendors
+           SET owner_name = ?,
+               owner_company_name = ?,
+               owner_services_json = ?,
+               owner_avatar_url = ?
+           WHERE id = ?`,
+          ownerName,
+          ownerCompany,
+          ownerServicesJson,
+          ownerAvatar,
+          dto.id
+        );
+      }
     });
   },
 
@@ -608,21 +673,12 @@ export const vendorRepo = {
     });
   },
 
-  async getCallerDirectoryEntries(): Promise<CallerDirectoryEntry[]> {
+  async getCallerDirectoryEntries(
+    contactIndex: ContactIndexCache | null = null
+  ): Promise<CallerDirectoryEntry[]> {
     const db = await getDatabase();
-    const rows = await db.getAllAsync<{
-      id: string;
-      name: string;
-      company_name: string | null;
-      memory_tag: string | null;
-      category: string | null;
-      location: string | null;
-      services_json: string;
-      last_note_snippet: string | null;
-      phone_raw: string;
-      phone_int64: number;
-    }>(
-      `SELECT id, name, company_name, memory_tag, category, location, services_json, last_note_snippet, phone_raw, phone_int64
+    const rows = await db.getAllAsync<RawVendorRow>(
+      `SELECT *
        FROM vendors
        WHERE deleted_at IS NULL AND phone_int64 > 0`
     );
@@ -662,28 +718,29 @@ export const vendorRepo = {
     }
 
     return rows
-      .map((row) => {
+      .map((row, index) => {
+        const mappedVendor = mapVendorRow(row, index, null);
+        const deviceContact = matchDeviceContactFromIndex(contactIndex, mappedVendor);
+        const merged = mergeDeviceContactWithVendor(mappedVendor, deviceContact);
         const phoneInt64Str = String(row.phone_int64);
-        const services = parseServicesJson(row.services_json);
-        const categoryText =
-          row.category?.trim() || (services.length > 0 ? services.join(', ') : '');
+        const categoryText = merged.services.join(', ');
         return {
           id: row.id,
-          name: row.name,
+          name: merged.name,
           phoneInt64: phoneInt64Str,
           last10Digits: phoneInt64Str.slice(-10),
-          label: row.company_name
-            ? `${row.name} • ${row.company_name}`
-            : row.memory_tag
-              ? `${row.name} (${row.memory_tag})`
-              : row.name,
-          company: row.company_name ?? '',
+          label: merged.company
+            ? `${merged.name} • ${merged.company}`
+            : merged.memoryTag
+              ? `${merged.name} (${merged.memoryTag})`
+              : merged.name,
+          company: merged.company,
           category: categoryText,
-          location: row.location ?? '',
-          memoryTag: row.memory_tag ?? row.name.toLowerCase(),
+          location: merged.location ?? '',
+          memoryTag: merged.memoryTag,
           lastNoteSnippet: row.last_note_snippet,
           lastCallSummary: latestCallSummaryMap.get(row.id) ?? '',
-          phoneDisplay: row.phone_raw,
+          phoneDisplay: merged.phone,
         };
       })
       .sort((a, b) => comparePhoneInt64Ascending(a.phoneInt64, b.phoneInt64));

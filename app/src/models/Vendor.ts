@@ -4,6 +4,13 @@ import type { SyncStatus } from './User';
 export type CallDirection = 'incoming' | 'outgoing' | 'missed';
 export type DateGroup = 'TODAY' | 'YESTERDAY' | 'EARLIER';
 
+export interface VendorOwnerProfile {
+  name: string;
+  companyName: string | null;
+  services: string[];
+  avatarUrl: string | null;
+}
+
 export interface Vendor {
   id: string;
   userId?: string;
@@ -26,6 +33,7 @@ export interface Vendor {
   avatarTone?: AvatarTone;
   location?: string;
   paymentTerms?: string;
+  ownerProfile?: VendorOwnerProfile | null;
   syncStatus?: SyncStatus;
   deletedAt?: string | null;
   createdAt?: string;

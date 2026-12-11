@@ -46,6 +46,10 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       avatar_tone TEXT,
       location TEXT,
       payment_terms TEXT,
+      owner_name TEXT,
+      owner_company_name TEXT,
+      owner_services_json TEXT NOT NULL DEFAULT '[]',
+      owner_avatar_url TEXT,
       sync_status TEXT NOT NULL DEFAULT 'SYNCED',
       deleted_at TEXT,
       created_at TEXT NOT NULL,
@@ -114,6 +118,32 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       value TEXT NOT NULL
     );
   `);
+
+  // Additive schema migration for existing installs
+  const vendorColumns = await db.getAllAsync<{ name: string }>(
+    'PRAGMA table_info(vendors)'
+  );
+  const existingCols = new Set(vendorColumns.map((col) => col.name));
+  const ownerAlterStatements: Array<{ column: string; sql: string }> = [
+    { column: 'owner_name', sql: 'ALTER TABLE vendors ADD COLUMN owner_name TEXT;' },
+    {
+      column: 'owner_company_name',
+      sql: 'ALTER TABLE vendors ADD COLUMN owner_company_name TEXT;',
+    },
+    {
+      column: 'owner_services_json',
+      sql: "ALTER TABLE vendors ADD COLUMN owner_services_json TEXT NOT NULL DEFAULT '[]';",
+    },
+    {
+      column: 'owner_avatar_url',
+      sql: 'ALTER TABLE vendors ADD COLUMN owner_avatar_url TEXT;',
+    },
+  ];
+  for (const item of ownerAlterStatements) {
+    if (!existingCols.has(item.column)) {
+      await db.execAsync(item.sql);
+    }
+  }
 
   // Lightweight SQLite cleanup step to sanitize existing local rows containing dummy artifacts
   await db.execAsync(`

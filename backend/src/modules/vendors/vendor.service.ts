@@ -140,11 +140,21 @@ export class VendorService {
       limit: query.limit,
     });
 
+    const pageRows = rows.length > query.limit ? rows.slice(0, query.limit) : rows;
+    const activePhones = pageRows
+      .filter((row) => row.deletedAt === null)
+      .map((row) => row.phoneInt64);
+    const ownersByPhone = await vendorRepository.findPublicOwnersByPhoneInt64s(activePhones);
+
     const slice = buildKeysetSlice(
       rows,
       query.limit,
       (row) => row.updatedAt,
-      serializeVendor
+      (row) =>
+        serializeVendor(
+          row,
+          row.deletedAt === null ? (ownersByPhone.get(row.phoneInt64.toString()) ?? null) : null
+        )
     );
 
     return {
@@ -157,7 +167,12 @@ export class VendorService {
 
   async listActiveVendors(userId: string): Promise<SerializedVendor[]> {
     const rows = await vendorRepository.findOwnedActiveByUser(userId);
-    return rows.map(serializeVendor);
+    const ownersByPhone = await vendorRepository.findPublicOwnersByPhoneInt64s(
+      rows.map((row) => row.phoneInt64)
+    );
+    return rows.map((row) =>
+      serializeVendor(row, ownersByPhone.get(row.phoneInt64.toString()) ?? null)
+    );
   }
 
   async deleteVendor(

@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { NotFoundError, UnauthorizedError } from '../../common/errors/AppError';
 import { config } from '../../config/env';
 import { type SerializedUser, serializeUser } from '../../utils/serializer.util';
+import { tryNormalizePhoneToInt64 } from '../../utils/validators.util';
 import { authRepository } from './auth.repository';
 import type { UpdateProfileBody } from './auth.schema';
 
@@ -77,7 +78,12 @@ export class AuthService {
     const updated = await authRepository.updateProfile(userId, {
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.companyName !== undefined ? { companyName: input.companyName } : {}),
-      ...(input.phone !== undefined ? { phone: input.phone } : {}),
+      ...(input.phone !== undefined
+        ? {
+            phone: input.phone,
+            phoneInt64: tryNormalizePhoneToInt64(input.phone),
+          }
+        : {}),
       ...(input.services !== undefined ? { services: input.services } : {}),
     });
 

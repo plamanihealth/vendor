@@ -1,6 +1,7 @@
 import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 import type { CallDirection } from '../models/CallLog';
 import { vendorRepo, type CallerDirectoryEntry } from '../db/vendorRepo';
+import { getDeviceContactIndex } from '../utils/contactMerge';
 
 export interface CallerIdStatus {
   platform: 'android' | 'ios' | 'other';
@@ -312,7 +313,11 @@ export const CallerIdBridge = {
       return false;
     }
     try {
-      const payload = entries ?? (await vendorRepo.getCallerDirectoryEntries());
+      let payload = entries;
+      if (!payload) {
+        const contactIndex = await getDeviceContactIndex().catch(() => null);
+        payload = await vendorRepo.getCallerDirectoryEntries(contactIndex);
+      }
       return await mod.syncDirectory(JSON.stringify(payload));
     } catch {
       return false;

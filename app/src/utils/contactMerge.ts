@@ -1,4 +1,9 @@
-import * as Contacts from 'expo-contacts';
+import {
+  Contact,
+  ContactField,
+  type ExistingAddress,
+  getPermissionsAsync,
+} from 'expo-contacts';
 
 import type { Vendor } from '../models/Vendor';
 import { normalizePhoneNumber } from './phoneNormalizer';
@@ -31,25 +36,41 @@ const CONTACT_CACHE_TTL_MS = 15_000;
 let cachedIndex: ContactIndexCache | null = null;
 let inFlightIndexPromise: Promise<ContactIndexCache | null> | null = null;
 
-function formatContactAddress(
-  addresses: Contacts.Address[] | undefined
-): string {
+function formatContactAddress(addresses: ExistingAddress[] | undefined): string {
   if (!addresses || addresses.length === 0) {
     return '';
   }
   const primary = addresses[0];
-  return [primary.city, primary.region, primary.country]
+  return [primary.city, primary.region || primary.state, primary.country]
     .map((part) => (typeof part === 'string' ? part.trim() : ''))
     .filter((part) => part.length > 0)
     .join(', ');
 }
 
+function resolveDeviceContactName(fields: {
+  fullName?: string | null;
+  givenName?: string | null;
+  middleName?: string | null;
+  familyName?: string | null;
+}): string {
+  const displayName =
+    typeof fields.fullName === 'string' ? fields.fullName.trim() : '';
+  if (displayName.length > 0) {
+    return displayName;
+  }
+  return [fields.givenName, fields.middleName, fields.familyName]
+    .map((part) => (typeof part === 'string' ? part.trim() : ''))
+    .filter((part) => part.length > 0)
+    .join(' ');
+}
+
 function buildDeviceContactServices(
-  contact: Contacts.ExistingContact,
+  department: string | null | undefined,
+  jobTitle: string | undefined,
   company: string
 ): string[] {
   const companyLower = company.trim().toLowerCase();
-  const candidates = [contact.department, contact.jobTitle]
+  const candidates = [department, jobTitle]
     .map((item) => (typeof item === 'string' ? item.trim() : ''))
     .filter(
       (item) => item.length > 0 && item.toLowerCase() !== companyLower
@@ -63,6 +84,22 @@ function buildDeviceContactServices(
   }
   return unique;
 }
+
+const REQUESTED_CONTACT_FIELDS = [
+  ContactField.FULL_NAME,
+  ContactField.GIVEN_NAME,
+  ContactField.MIDDLE_NAME,
+  ContactField.FAMILY_NAME,
+  ContactField.PHONES,
+  ContactField.COMPANY,
+  ContactField.DEPARTMENT,
+  ContactField.JOB_TITLE,
+  ContactField.EMAILS,
+  ContactField.ADDRESSES,
+  ContactField.NOTE,
+  ContactField.IMAGE,
+  ContactField.THUMBNAIL,
+] as const;
 
 export async function getDeviceContactIndex(
   forceRefresh: boolean = false
@@ -81,72 +118,85 @@ export async function getDeviceContactIndex(
 
   inFlightIndexPromise = (async (): Promise<ContactIndexCache | null> => {
     try {
-      const permission = await Contacts.getPermissionsAsync();
+      const permission = await getPermissionsAsync();
       if (permission.status !== 'granted') {
         return null;
       }
 
-      const { data } = await Contacts.getContactsAsync({
-        fields: [
-          Contacts.Fields.Name,
-          Contacts.Fields.PhoneNumbers,
-          Contacts.Fields.Company,
-          Contacts.Fields.JobTitle,
-          Contacts.Fields.Department,
-          Contacts.Fields.Emails,
-          Contacts.Fields.Addresses,
-          Contacts.Fields.Note,
-          Contacts.Fields.Image,
-        ],
-      });
-
+      const contacts = await Contact.getAll();
       const byInt64 = new Map<string, DeviceContactDetails>();
       const byLast10 = new Map<string, DeviceContactDetails>();
 
-      for (const contact of data) {
-        const numbers = contact.phoneNumbers ?? [];
-        if (numbers.length === 0) {
-          continue;
-        }
+      const BATCH_SIZE = 25;
+      for (let offset = 0; offset < contacts.length; offset += BATCH_SIZE) {
+        const chunk = contacts.slice(offset, offset + BATCH_SIZE);
+        const detailsList = await Promise.all(
+          chunk.map(async (contact) => {
+            try {
+              const record = await contact.getDetails(REQUESTED_CONTACT_FIELDS);
+              return { id: contact.id, record };
+            } catch {
+              return null;
+            }
+          })
+        );
 
-        const firstRawPhone =
-          numbers.find((n) => typeof n.number === 'string' && n.number.trim().length > 0)
-            ?.number ?? '';
-        const company = typeof contact.company === 'string' ? contact.company.trim() : '';
-        const primaryPhoneDisplay = firstRawPhone
-          ? normalizePhoneNumber(firstRawPhone).display
-          : '';
-        const email =
-          contact.emails?.find((e) => typeof e.email === 'string' && e.email.trim())
-            ?.email?.trim() ?? '';
-
-        const details: DeviceContactDetails = {
-          contactId: contact.id ?? firstRawPhone,
-          name: typeof contact.name === 'string' ? contact.name.trim() : '',
-          company,
-          services: buildDeviceContactServices(contact, company),
-          primaryPhoneDisplay,
-          email,
-          location: formatContactAddress(contact.addresses),
-          note: typeof contact.note === 'string' ? contact.note.trim() : '',
-          imageUri: contact.image?.uri,
-        };
-
-        for (const phoneItem of numbers) {
-          const raw = phoneItem.number?.trim() ?? '';
-          if (!raw) {
+        for (const item of detailsList) {
+          if (!item) {
             continue;
           }
-          const normalized = normalizePhoneNumber(raw);
-          if (normalized.int64String && !byInt64.has(normalized.int64String)) {
-            byInt64.set(normalized.int64String, details);
+          const { id, record } = item;
+          const phones = record.phones ?? [];
+          if (phones.length === 0) {
+            continue;
           }
-          const last10 =
-            normalized.int64String.length >= 10
-              ? normalized.int64String.slice(-10)
-              : normalized.int64String;
-          if (last10.length === 10 && !byLast10.has(last10)) {
-            byLast10.set(last10, details);
+
+          const firstRawPhone =
+            phones.find(
+              (n) => typeof n.number === 'string' && n.number.trim().length > 0
+            )?.number ?? '';
+          const company =
+            typeof record.company === 'string' ? record.company.trim() : '';
+          const primaryPhoneDisplay = firstRawPhone
+            ? normalizePhoneNumber(firstRawPhone).display
+            : '';
+          const email =
+            record.emails?.find(
+              (e) => typeof e.address === 'string' && e.address.trim().length > 0
+            )?.address?.trim() ?? '';
+
+          const details: DeviceContactDetails = {
+            contactId: id || firstRawPhone,
+            name: resolveDeviceContactName(record),
+            company,
+            services: buildDeviceContactServices(
+              record.department,
+              record.jobTitle,
+              company
+            ),
+            primaryPhoneDisplay,
+            email,
+            location: formatContactAddress(record.addresses),
+            note: typeof record.note === 'string' ? record.note.trim() : '',
+            imageUri: record.image ?? record.thumbnail ?? undefined,
+          };
+
+          for (const phoneItem of phones) {
+            const raw = phoneItem.number?.trim() ?? '';
+            if (!raw) {
+              continue;
+            }
+            const normalized = normalizePhoneNumber(raw);
+            if (normalized.int64String && !byInt64.has(normalized.int64String)) {
+              byInt64.set(normalized.int64String, details);
+            }
+            const last10 =
+              normalized.int64String.length >= 10
+                ? normalized.int64String.slice(-10)
+                : normalized.int64String;
+            if (last10.length === 10 && !byLast10.has(last10)) {
+              byLast10.set(last10, details);
+            }
           }
         }
       }
@@ -204,39 +254,44 @@ export async function findMatchingDeviceContactForVendor(
 }
 
 /**
- * Merges device contact details (primary) with the Plamani vendor record
- * (secondary fallback) so user-saved phone book fields take priority while
- * missing business metadata is filled in from the vendor directory.
+ * Merges vendor profile using strict 3-tier priority:
+ * 1. Primary: Local device contact details
+ * 2. Secondary: User's own saved vendor record
+ * 3. Fallback: Registered Plamani owner's public business profile
  */
 export function mergeDeviceContactWithVendor(
   vendor: Vendor,
   deviceContact: DeviceContactDetails | null
 ): MergedVendorProfile {
-  if (!deviceContact) {
-    return {
-      ...vendor,
-      isDeviceContactMatched: false,
-    };
-  }
-
-  const fallbackServices =
+  const owner = vendor.ownerProfile ?? null;
+  const vendorServices =
     vendor.services.length > 0
       ? vendor.services
-      : vendor.category
-        ? [vendor.category]
+      : vendor.category?.trim()
+        ? [vendor.category.trim()]
         : [];
+  const ownerServices = owner?.services ?? [];
+
+  const mergedServices =
+    deviceContact && deviceContact.services.length > 0
+      ? deviceContact.services
+      : vendorServices.length > 0
+        ? vendorServices
+        : ownerServices;
+
+  const ownerNameFallback = owner?.name?.trim() || '';
+  const ownerCompanyFallback = owner?.companyName?.trim() || '';
 
   return {
     ...vendor,
-    name: deviceContact.name || vendor.name,
-    company: deviceContact.company || vendor.company,
-    phone: deviceContact.primaryPhoneDisplay || vendor.phone,
-    services:
-      deviceContact.services.length > 0 ? deviceContact.services : fallbackServices,
-    location: deviceContact.location || vendor.location,
-    memoryTag: deviceContact.note || vendor.memoryTag,
-    email: deviceContact.email || undefined,
-    avatarUri: deviceContact.imageUri,
-    isDeviceContactMatched: true,
+    name: deviceContact?.name || vendor.name.trim() || ownerNameFallback,
+    company: deviceContact?.company || vendor.company.trim() || ownerCompanyFallback,
+    phone: deviceContact?.primaryPhoneDisplay || vendor.phone,
+    services: mergedServices,
+    location: deviceContact?.location || vendor.location,
+    memoryTag: deviceContact?.note || vendor.memoryTag,
+    email: deviceContact?.email || undefined,
+    avatarUri: deviceContact?.imageUri || owner?.avatarUrl || undefined,
+    isDeviceContactMatched: Boolean(deviceContact),
   };
 }

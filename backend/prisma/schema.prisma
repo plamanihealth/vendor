@@ -21,6 +21,7 @@ model User {
   avatarUrl             String?
   companyName           String?
   phone                 String?
+  phoneInt64            BigInt?
   services              String[]     @default([])
   callLogsClearedBefore DateTime?
   createdAt             DateTime     @default(now())
@@ -29,6 +30,8 @@ model User {
   vendors  Vendor[]
   callLogs CallLog[]
   notes    VendorNote[]
+
+  @@index([phoneInt64])
 }
 
 model Vendor {

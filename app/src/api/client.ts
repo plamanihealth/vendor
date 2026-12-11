@@ -75,6 +75,13 @@ export interface ApiUserDto {
   updatedAt: string;
 }
 
+export interface ApiOwnerPublicProfileDto {
+  name: string;
+  companyName: string | null;
+  services: string[];
+  avatarUrl: string | null;
+}
+
 export interface ApiVendorDto {
   id: string;
   userId: string;
@@ -85,6 +92,7 @@ export interface ApiVendorDto {
   phoneRaw: string;
   phoneE164: string;
   phoneInt64: string;
+  ownerProfile?: ApiOwnerPublicProfileDto | null;
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;

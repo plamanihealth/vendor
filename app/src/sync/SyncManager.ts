@@ -1,5 +1,5 @@
 import NetInfo, { type NetInfoSubscription } from '@react-native-community/netinfo';
-import { AppState, type NativeEventSubscription } from 'react-native';
+import { AppState, type EventSubscription } from 'react-native';
 import {
   ApiError,
   deleteVendorById,
@@ -38,6 +38,7 @@ const META_NOTE_LAST_PULLED_AT = 'notes_last_pulled_at';
 const MAX_REFLUSH_ROUNDS = 3;
 const RECONNECT_RETRY_DELAY_MS = 2500;
 const MAX_PERMANENT_ERROR_RETRIES = 2;
+const OWNER_PROFILE_REFRESH_MIN_INTERVAL_MS = 20_000;
 
 export interface SyncListenerCallbacks {
   onProfileSynced?: (user: User) => void;
@@ -113,9 +114,10 @@ class SyncManagerImpl {
   private pendingBypassReachability = false;
   private activePullPromise: Promise<boolean> | null = null;
   private activeSyncDepth = 0;
+  private lastOwnerRefreshAtMs = 0;
   private reconnectRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private netInfoUnsubscribe: NetInfoSubscription | null = null;
-  private appStateSubscription: NativeEventSubscription | null = null;
+  private appStateSubscription: EventSubscription | null = null;
   private callerIdCallsUnsubscribe: (() => void) | null = null;
   private callbacks: SyncListenerCallbacks = {};
 
@@ -185,7 +187,44 @@ class SyncManagerImpl {
 
   async syncNow(options: FlushOutboxOptions = {}): Promise<boolean> {
     await this.ingestNativeCompletedCalls();
-    return this.flushOutbox(options);
+    const flushed = await this.flushOutbox(options);
+    if (flushed) {
+      await this.refreshOwnerProfilesIfNeeded();
+    }
+    return flushed;
+  }
+
+  private async refreshOwnerProfilesIfNeeded(): Promise<void> {
+    if (this.activePullPromise) {
+      return;
+    }
+    const nowMs = Date.now();
+    if (nowMs - this.lastOwnerRefreshAtMs < OWNER_PROFILE_REFRESH_MIN_INTERVAL_MS) {
+      return;
+    }
+    const token = await getAuthToken();
+    if (!token) {
+      return;
+    }
+    const netState = await NetInfo.fetch();
+    if (netState.isConnected === false) {
+      return;
+    }
+
+    this.lastOwnerRefreshAtMs = nowMs;
+    try {
+      const activeVendorsRes = await getActiveVendorsList();
+      await vendorRepo.syncServerOwnerProfiles(activeVendorsRes.vendors);
+      await CallerIdBridge.syncDirectory();
+      if (this.callbacks.onDataSynced) {
+        await this.callbacks.onDataSynced();
+      }
+    } catch (error) {
+      this.lastOwnerRefreshAtMs = 0;
+      if (error instanceof ApiError && error.status === 401) {
+        await this.handleApiError(error);
+      }
+    }
   }
 
   async ingestNativeCompletedCalls(): Promise<number> {
@@ -520,6 +559,12 @@ class SyncManagerImpl {
 
     if (upsertedIds.length > 0) {
       await vendorRepo.markVendorsSynced(upsertedIds);
+      try {
+        const activeVendorsRes = await getActiveVendorsList();
+        await vendorRepo.syncServerOwnerProfiles(activeVendorsRes.vendors);
+      } catch {
+        // Non-fatal; next pullAll() will populate original-owner fallback metadata.
+      }
     }
     if (deletedIds.length > 0) {
       await vendorRepo.hardDeleteSyncedVendors(deletedIds);
@@ -627,9 +672,11 @@ class SyncManagerImpl {
       // Reconcile local synced vendors against live active server IDs so hard-deleted
       // vendors never linger across devices.
       const activeVendorsRes = await getActiveVendorsList();
+      await vendorRepo.syncServerOwnerProfiles(activeVendorsRes.vendors);
       await vendorRepo.reconcileWithServerVendorIds(
         activeVendorsRes.vendors.map((v) => v.id)
       );
+      this.lastOwnerRefreshAtMs = Date.now();
 
       // Keyset pagination pull for CallLogs
       const callLogSince = await getSyncMeta(META_CALL_LOG_LAST_PULLED_AT);

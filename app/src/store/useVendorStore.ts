@@ -109,7 +109,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
   refreshFromBackend: async () => {
     set({ isSyncing: true });
     try {
-      const ok = await SyncManager.pullAll();
+      const ok = await SyncManager.pullAll({ notifyDataSynced: false });
       await get().hydrateFromDatabase();
       return ok;
     } finally {
@@ -160,7 +160,6 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     }
     await vendorRepo.softDeleteVendorsLocally(vendorIds);
     await get().hydrateFromDatabase();
-    await CallerIdBridge.syncDirectory();
     void SyncManager.syncNow();
   },
 

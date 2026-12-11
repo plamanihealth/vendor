@@ -1,4 +1,5 @@
-import { Clipboard, Linking, Platform, Share } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import { Linking, Platform, Share } from 'react-native';
 
 import type { User } from '../models/User';
 import type { Vendor } from '../models/Vendor';
@@ -11,11 +12,23 @@ export interface LinkActionResult {
 }
 
 /**
+ * Opens an external web or mailto URL via the OS handler.
+ */
+export async function openExternalUrl(url: string): Promise<boolean> {
+  try {
+    await Linking.openURL(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Copies plain text to the device clipboard.
  */
-export function copyTextToClipboard(text: string): boolean {
+export async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
-    Clipboard.setString(text);
+    await Clipboard.setStringAsync(text);
     return true;
   } catch {
     return false;

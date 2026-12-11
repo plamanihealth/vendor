@@ -10,6 +10,7 @@ import { normalizePhoneNumber } from './phoneNormalizer';
 
 export interface DeviceContactDetails {
   contactId: string;
+  nativeContactId?: string;
   name: string;
   company: string;
   services: string[];
@@ -32,7 +33,7 @@ export interface ContactIndexCache {
   byLast10: Map<string, DeviceContactDetails>;
 }
 
-const CONTACT_CACHE_TTL_MS = 15_000;
+const CONTACT_CACHE_TTL_MS = 300_000;
 let cachedIndex: ContactIndexCache | null = null;
 let inFlightIndexPromise: Promise<ContactIndexCache | null> | null = null;
 
@@ -97,8 +98,6 @@ const REQUESTED_CONTACT_FIELDS = [
   ContactField.EMAILS,
   ContactField.ADDRESSES,
   ContactField.NOTE,
-  ContactField.IMAGE,
-  ContactField.THUMBNAIL,
 ] as const;
 
 export async function getDeviceContactIndex(
@@ -167,6 +166,7 @@ export async function getDeviceContactIndex(
 
           const details: DeviceContactDetails = {
             contactId: id || firstRawPhone,
+            nativeContactId: id || undefined,
             name: resolveDeviceContactName(record),
             company,
             services: buildDeviceContactServices(
@@ -178,7 +178,6 @@ export async function getDeviceContactIndex(
             email,
             location: formatContactAddress(record.addresses),
             note: typeof record.note === 'string' ? record.note.trim() : '',
-            imageUri: record.image ?? record.thumbnail ?? undefined,
           };
 
           for (const phoneItem of phones) {
@@ -247,10 +246,30 @@ export function matchDeviceContactFromIndex(
 
 export async function findMatchingDeviceContactForVendor(
   vendor: Pick<Vendor, 'phone' | 'phoneInt64'>,
-  options?: { forceRefresh?: boolean }
+  options?: { forceRefresh?: boolean; includeAvatar?: boolean }
 ): Promise<DeviceContactDetails | null> {
   const index = await getDeviceContactIndex(Boolean(options?.forceRefresh));
-  return matchDeviceContactFromIndex(index, vendor);
+  const match = matchDeviceContactFromIndex(index, vendor);
+  if (!match) {
+    return null;
+  }
+
+  if (options?.includeAvatar && match.nativeContactId && !match.imageUri) {
+    try {
+      const avatarRecord = await new Contact(match.nativeContactId).getDetails([
+        ContactField.IMAGE,
+        ContactField.THUMBNAIL,
+      ]);
+      const resolvedUri = avatarRecord.image ?? avatarRecord.thumbnail ?? undefined;
+      if (resolvedUri) {
+        match.imageUri = resolvedUri;
+      }
+    } catch {
+      // Ignore single-contact avatar lookup failures.
+    }
+  }
+
+  return match;
 }
 
 /**

@@ -61,6 +61,39 @@ export interface CreateCallLogLocalInput {
   osCallKey?: string | null;
 }
 
+const SQLITE_IN_CHUNK_SIZE = 400;
+
+async function replacePendingWithDeleteOutbox(
+  txn: Parameters<Parameters<typeof runWriteTransaction>[0]>[0],
+  entityType: 'CALL_LOG' | 'NOTE',
+  entityIds: string[],
+  now: string
+): Promise<void> {
+  for (let i = 0; i < entityIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+    const chunk = entityIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    await txn.runAsync(
+      `DELETE FROM sync_outbox
+       WHERE entity_type = ? AND entity_id IN (${placeholders})`,
+      entityType,
+      ...chunk
+    );
+  }
+
+  for (const id of entityIds) {
+    await enqueueOutboxEvent(txn, {
+      entityType,
+      entityId: id,
+      operation: 'DELETE',
+      payload: {
+        id,
+        clientUpdatedAt: now,
+      },
+      createdAt: now,
+    });
+  }
+}
+
 export const callLogRepo = {
   async getActiveCallLogsByVendorMap(): Promise<Record<string, CallLogEntry[]>> {
     const db = await getDatabase();
@@ -240,38 +273,31 @@ export const callLogRepo = {
         logId
       );
 
-      await enqueueOutboxEvent(txn, {
-        entityType: 'CALL_LOG',
-        entityId: logId,
-        operation: 'DELETE',
-        payload: {
-          id: logId,
-          clientUpdatedAt: now,
-        },
-        createdAt: now,
-      });
+      await replacePendingWithDeleteOutbox(txn, 'CALL_LOG', [logId], now);
     });
   },
 
   async softDeleteEmptyVendorCallLogsLocally(vendorId: string): Promise<number> {
-    const db = await getDatabase();
-    const emptyRows = await db.getAllAsync<{ id: string }>(
-      `SELECT cl.id
-       FROM call_logs cl
-       WHERE cl.vendor_id = ?
-         AND cl.deleted_at IS NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM vendor_notes vn
-           WHERE vn.call_log_id = cl.id AND vn.deleted_at IS NULL
-         )`,
-      vendorId
-    );
-    if (emptyRows.length === 0) {
-      return 0;
-    }
-
     const now = new Date().toISOString();
+    let deletedCount = 0;
+
     await runWriteTransaction(async (txn) => {
+      const emptyRows = await txn.getAllAsync<{ id: string }>(
+        `SELECT cl.id
+         FROM call_logs cl
+         WHERE cl.vendor_id = ?
+           AND cl.deleted_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM vendor_notes vn
+             WHERE vn.call_log_id = cl.id AND vn.deleted_at IS NULL
+           )`,
+        vendorId
+      );
+      if (emptyRows.length === 0) {
+        return;
+      }
+
+      deletedCount = emptyRows.length;
       await txn.runAsync(
         `UPDATE call_logs
          SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
@@ -286,39 +312,36 @@ export const callLogRepo = {
         vendorId
       );
 
-      for (const row of emptyRows) {
-        await enqueueOutboxEvent(txn, {
-          entityType: 'CALL_LOG',
-          entityId: row.id,
-          operation: 'DELETE',
-          payload: {
-            id: row.id,
-            clientUpdatedAt: now,
-          },
-          createdAt: now,
-        });
-      }
+      await replacePendingWithDeleteOutbox(
+        txn,
+        'CALL_LOG',
+        emptyRows.map((row) => row.id),
+        now
+      );
     });
 
-    return emptyRows.length;
+    return deletedCount;
   },
 
   async softDeleteVendorCallLogsLocally(vendorId: string): Promise<number> {
-    const db = await getDatabase();
-    const activeCallRows = await db.getAllAsync<{ id: string }>(
-      'SELECT id FROM call_logs WHERE vendor_id = ? AND deleted_at IS NULL',
-      vendorId
-    );
-    const activeNoteRows = await db.getAllAsync<{ id: string }>(
-      'SELECT id FROM vendor_notes WHERE vendor_id = ? AND deleted_at IS NULL',
-      vendorId
-    );
-    if (activeCallRows.length === 0 && activeNoteRows.length === 0) {
-      return 0;
-    }
-
     const now = new Date().toISOString();
+    let deletedCount = 0;
+
     await runWriteTransaction(async (txn) => {
+      const activeCallRows = await txn.getAllAsync<{ id: string }>(
+        'SELECT id FROM call_logs WHERE vendor_id = ? AND deleted_at IS NULL',
+        vendorId
+      );
+      const activeNoteRows = await txn.getAllAsync<{ id: string }>(
+        'SELECT id FROM vendor_notes WHERE vendor_id = ? AND deleted_at IS NULL',
+        vendorId
+      );
+      if (activeCallRows.length === 0 && activeNoteRows.length === 0) {
+        return;
+      }
+
+      deletedCount = activeCallRows.length + activeNoteRows.length;
+
       if (activeCallRows.length > 0) {
         await txn.runAsync(
           `UPDATE call_logs
@@ -329,18 +352,12 @@ export const callLogRepo = {
           vendorId
         );
 
-        for (const row of activeCallRows) {
-          await enqueueOutboxEvent(txn, {
-            entityType: 'CALL_LOG',
-            entityId: row.id,
-            operation: 'DELETE',
-            payload: {
-              id: row.id,
-              clientUpdatedAt: now,
-            },
-            createdAt: now,
-          });
-        }
+        await replacePendingWithDeleteOutbox(
+          txn,
+          'CALL_LOG',
+          activeCallRows.map((row) => row.id),
+          now
+        );
       }
 
       if (activeNoteRows.length > 0) {
@@ -353,18 +370,12 @@ export const callLogRepo = {
           vendorId
         );
 
-        for (const row of activeNoteRows) {
-          await enqueueOutboxEvent(txn, {
-            entityType: 'NOTE',
-            entityId: row.id,
-            operation: 'DELETE',
-            payload: {
-              id: row.id,
-              clientUpdatedAt: now,
-            },
-            createdAt: now,
-          });
-        }
+        await replacePendingWithDeleteOutbox(
+          txn,
+          'NOTE',
+          activeNoteRows.map((row) => row.id),
+          now
+        );
       }
 
       await txn.runAsync(
@@ -376,17 +387,20 @@ export const callLogRepo = {
       );
     });
 
-    return activeCallRows.length + activeNoteRows.length;
+    return deletedCount;
   },
 
   async clearAllCallLogsLocally(): Promise<void> {
-    const db = await getDatabase();
-    const activeRows = await db.getAllAsync<{ id: string }>(
-      'SELECT id FROM call_logs WHERE deleted_at IS NULL'
-    );
     const now = new Date().toISOString();
 
     await runWriteTransaction(async (txn) => {
+      const activeRows = await txn.getAllAsync<{ id: string }>(
+        'SELECT id FROM call_logs WHERE deleted_at IS NULL'
+      );
+      if (activeRows.length === 0) {
+        return;
+      }
+
       await txn.runAsync(
         `UPDATE call_logs
          SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
@@ -395,18 +409,12 @@ export const callLogRepo = {
         now
       );
 
-      for (const row of activeRows) {
-        await enqueueOutboxEvent(txn, {
-          entityType: 'CALL_LOG',
-          entityId: row.id,
-          operation: 'DELETE',
-          payload: {
-            id: row.id,
-            clientUpdatedAt: now,
-          },
-          createdAt: now,
-        });
-      }
+      await replacePendingWithDeleteOutbox(
+        txn,
+        'CALL_LOG',
+        activeRows.map((row) => row.id),
+        now
+      );
     });
   },
 

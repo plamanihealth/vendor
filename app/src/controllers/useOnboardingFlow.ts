@@ -2,12 +2,14 @@ import { isErrorWithCode, statusCodes } from '@react-native-google-signin/google
 import { useCallback, useEffect, useState } from 'react';
 import { Alert } from 'react-native';
 
+import { EXTERNAL_LINKS } from '../config/site';
 import { authRepository } from '../repositories/AuthRepository';
 import { useAuthStore } from '../store/useAuthStore';
 import {
   openDevicePermissionSettings,
   runOnboardingPermissionChain,
 } from '../utils/callerIdPermissions';
+import { openExternalUrl } from '../utils/linking';
 
 export function useSplashTimer(onFinish: () => void, delayMs: number = 1800): void {
   useEffect(() => {
@@ -82,17 +84,22 @@ export function useConsentController(onProceed: () => void): ConsentControllerRe
   }, []);
 
   const handleOpenPrivacyInfo = useCallback((topic: 'privacy' | 'data') => {
-    if (topic === 'privacy') {
+    void openExternalUrl(EXTERNAL_LINKS.privacy).then((opened) => {
+      if (opened) {
+        return;
+      }
+      if (topic === 'privacy') {
+        Alert.alert(
+          'Plamani Privacy Policy',
+          'Your B2B vendor contacts, memory tags, and call notes stay strictly private to your organization and are protected with 256-bit encryption.'
+        );
+        return;
+      }
       Alert.alert(
-        'Plamani Privacy Policy',
-        'Your B2B vendor contacts, memory tags, and call notes stay strictly private to your organization and are protected with 256-bit encryption.'
+        'How Plamani Handles Data',
+        'Contacts and phone permissions are used solely to identify incoming vendor calls and keep your vendor directory synced across devices.'
       );
-      return;
-    }
-    Alert.alert(
-      'How Plamani Handles Data',
-      'Contacts and phone permissions are used solely to identify incoming vendor calls and keep your vendor directory synced across devices.'
-    );
+    });
   }, []);
 
   return {
@@ -164,17 +171,24 @@ export function useWelcomeAuthController(): WelcomeAuthControllerResult {
   }, [isSigningIn, loginWithGoogle]);
 
   const handleOpenLegal = useCallback((section: 'terms' | 'privacy') => {
-    if (section === 'terms') {
+    const targetUrl =
+      section === 'terms' ? EXTERNAL_LINKS.terms : EXTERNAL_LINKS.privacy;
+    void openExternalUrl(targetUrl).then((opened) => {
+      if (opened) {
+        return;
+      }
+      if (section === 'terms') {
+        Alert.alert(
+          'Terms of Service',
+          'Plamani Enterprise B2B Directory terms apply to authorized workspace accounts.'
+        );
+        return;
+      }
       Alert.alert(
-        'Terms of Service',
-        'Plamani Enterprise B2B Directory terms apply to authorized workspace accounts.'
+        'Privacy Policy',
+        'Plamani uses enterprise-grade 256-bit AES encryption. Your vendor list is never sold or shared.'
       );
-      return;
-    }
-    Alert.alert(
-      'Privacy Policy',
-      'Plamani uses enterprise-grade 256-bit AES encryption. Your vendor list is never sold or shared.'
-    );
+    });
   }, []);
 
   return {

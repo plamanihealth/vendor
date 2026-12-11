@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useState } from 'react';
 import { Menu, X } from 'lucide-react';
-import { APP_NAME, NAV_LINKS } from '@/config/site';
+import { APP_NAME, NAV_LINKS, ROUTES } from '@/config/site';
 import { GooglePlayButton } from './GooglePlayButton';
 import { PlamaniLogo } from './PlamaniLogo';
 
@@ -13,7 +13,7 @@ export function SiteHeader() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const isActive = (href: string): boolean => {
-    if (href === '/') {
+    if (href === ROUTES.home) {
       return pathname === '/' || pathname === '/index.html';
     }
     return pathname === href || pathname === `${href}.html` || pathname === `${href}/`;
@@ -23,7 +23,7 @@ export function SiteHeader() {
     <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/95 backdrop-blur">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5 sm:px-6 lg:px-8">
         <Link
-          href="/"
+          href={ROUTES.home}
           className="flex items-center gap-3 text-slate-900 transition-opacity hover:opacity-90"
           onClick={() => setMobileMenuOpen(false)}
         >

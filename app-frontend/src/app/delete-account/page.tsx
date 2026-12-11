@@ -5,19 +5,24 @@ import {
   APP_NAME,
   DEVELOPER_NAME,
   PACKAGE_NAME,
-  SITE_URL,
+  ROUTES,
+  SITE_LINKS,
   SUPPORT_EMAIL,
+  SUPPORT_MAILTO,
 } from '@/config/site';
 
 export const metadata: Metadata = {
   title: 'Account & Data Deletion',
   description: `How to request permanent deletion of your ${APP_NAME} (${PACKAGE_NAME}) account and associated cloud and local device data.`,
   alternates: {
-    canonical: `${SITE_URL}/delete-account`,
+    canonical: SITE_LINKS.deleteAccount,
+  },
+  openGraph: {
+    url: SITE_LINKS.deleteAccount,
   },
 };
 
-const MAILTO_DELETE_HREF = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(
+const MAILTO_DELETE_HREF = `${SUPPORT_MAILTO}?subject=${encodeURIComponent(
   'Plamani Vendor Account Deletion Request'
 )}&body=${encodeURIComponent(
   'Hello Plamani Support,\n\nPlease permanently delete my Plamani Vendor account and all associated cloud data.\n\nRegistered Google Email: \n'
@@ -50,7 +55,7 @@ export default function DeleteAccountPage() {
               account and all associated cloud records at any time by sending an email from
               your registered Google Sign-In email address to{' '}
               <a
-                href={`mailto:${SUPPORT_EMAIL}`}
+                href={SUPPORT_MAILTO}
                 className="font-semibold text-[#0A66C2] underline"
               >
                 {SUPPORT_EMAIL}
@@ -139,12 +144,12 @@ export default function DeleteAccountPage() {
 
           <section className="border-t border-slate-200 pt-6 text-sm text-slate-600">
             Need help before deleting your account? Review our{' '}
-            <Link href="/privacy" className="font-semibold text-[#0A66C2] underline">
+            <Link href={ROUTES.privacy} className="font-semibold text-[#0A66C2] underline">
               Privacy Policy
             </Link>{' '}
             or email{' '}
             <a
-              href={`mailto:${SUPPORT_EMAIL}`}
+              href={SUPPORT_MAILTO}
               className="font-semibold text-[#0A66C2] underline"
             >
               {SUPPORT_EMAIL}

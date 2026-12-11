@@ -6,15 +6,21 @@ import {
   DEVELOPER_NAME,
   PACKAGE_NAME,
   POLICY_LAST_UPDATED,
+  ROUTES,
+  SITE_LINKS,
   SITE_URL,
   SUPPORT_EMAIL,
+  SUPPORT_MAILTO,
 } from '@/config/site';
 
 export const metadata: Metadata = {
   title: 'Privacy Policy',
   description: `Privacy Policy for ${APP_NAME} (${PACKAGE_NAME}) by ${DEVELOPER_NAME}. Learn how Google Sign-In, contacts, call logs, and vendor records are handled.`,
   alternates: {
-    canonical: `${SITE_URL}/privacy`,
+    canonical: SITE_LINKS.privacy,
+  },
+  openGraph: {
+    url: SITE_LINKS.privacy,
   },
 };
 
@@ -33,7 +39,7 @@ export default function PrivacyPolicyPage() {
             <strong>Effective / Last Updated:</strong> {POLICY_LAST_UPDATED} &bull;{' '}
             <strong>App:</strong> {APP_NAME} (<code>{PACKAGE_NAME}</code>) &bull;{' '}
             <strong>Developer:</strong> {DEVELOPER_NAME} (
-            <Link href="/" className="text-[#0A66C2] underline">
+            <Link href={ROUTES.home} className="text-[#0A66C2] underline">
               vendor.plamani.com
             </Link>
             )
@@ -168,12 +174,12 @@ export default function PrivacyPolicyPage() {
             <p>
               To request permanent deletion of your entire {APP_NAME} account and all
               associated cloud data, please follow the instructions on our{' '}
-              <Link href="/delete-account" className="font-semibold text-[#0A66C2] underline">
+              <Link href={ROUTES.deleteAccount} className="font-semibold text-[#0A66C2] underline">
                 Account &amp; Data Deletion page
               </Link>{' '}
               or email{' '}
               <a
-                href={`mailto:${SUPPORT_EMAIL}`}
+                href={SUPPORT_MAILTO}
                 className="font-semibold text-[#0A66C2] underline"
               >
                 {SUPPORT_EMAIL}
@@ -202,7 +208,7 @@ export default function PrivacyPolicyPage() {
               <p>
                 <strong>Email:</strong>{' '}
                 <a
-                  href={`mailto:${SUPPORT_EMAIL}`}
+                  href={SUPPORT_MAILTO}
                   className="font-semibold text-[#0A66C2] underline"
                 >
                   {SUPPORT_EMAIL}

@@ -127,20 +127,21 @@ export class CallLogRepository {
     });
   }
 
-  async softDeleteForVendor(
+  async deleteCallLog(
+    id: string,
+    tx: Prisma.TransactionClient = prisma
+  ): Promise<CallLog> {
+    return tx.callLog.delete({ where: { id } });
+  }
+
+  async deleteForVendor(
     userId: string,
-    vendorId: string,
-    now: Date
+    vendorId: string
   ): Promise<number> {
-    const result = await prisma.callLog.updateMany({
+    const result = await prisma.callLog.deleteMany({
       where: {
         userId,
         vendorId,
-        deletedAt: null,
-      },
-      data: {
-        deletedAt: now,
-        updatedAt: now,
       },
     });
     return result.count;
@@ -153,14 +154,9 @@ export class CallLogRepository {
         data: { callLogsClearedBefore: now },
       });
 
-      const result = await tx.callLog.updateMany({
+      const result = await tx.callLog.deleteMany({
         where: {
           userId,
-          deletedAt: null,
-        },
-        data: {
-          deletedAt: now,
-          updatedAt: now,
         },
       });
 

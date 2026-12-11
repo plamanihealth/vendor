@@ -35,6 +35,7 @@ import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -77,8 +78,13 @@ private class ResilientDns : Dns {
             return cached.addresses
         }
 
-        val resolved = resolveWithDohFallback(hostname)
+        val resolved = prioritizeIpv4(resolveWithDohFallback(hostname))
         if (resolved.size <= 1) {
+            if (resolved.isNotEmpty()) {
+                cache[hostname] = CachedEntry(resolved, now + CACHE_TTL_MS)
+            } else {
+                cache.remove(hostname)
+            }
             return resolved
         }
 
@@ -143,10 +149,15 @@ private class ResilientDns : Dns {
         }
     }
 
+    private fun prioritizeIpv4(addresses: List<InetAddress>): List<InetAddress> {
+        return addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
+    }
+
     private fun rankReachableFirst(addresses: List<InetAddress>): Pair<List<InetAddress>, Boolean> {
-        val pool = Executors.newFixedThreadPool(addresses.size.coerceAtMost(4))
+        val ordered = prioritizeIpv4(addresses).take(4)
+        val pool = Executors.newFixedThreadPool(ordered.size.coerceAtLeast(1))
         return try {
-            val futures = addresses.mapIndexed { index, address ->
+            val futures = ordered.mapIndexed { index, address ->
                 index to pool.submit(Callable {
                     val startNs = System.nanoTime()
                     val ok = probeTcp443(address)
@@ -157,9 +168,9 @@ private class ResilientDns : Dns {
 
             val probed = futures.map { (idx, future) ->
                 try {
-                    idx to future.get(PROBE_TIMEOUT_MS + 300L, TimeUnit.MILLISECONDS)
+                    idx to future.get(PROBE_TIMEOUT_MS + 150L, TimeUnit.MILLISECONDS)
                 } catch (_: Exception) {
-                    idx to Triple(addresses[idx], false, Long.MAX_VALUE)
+                    idx to Triple(ordered[idx], false, Long.MAX_VALUE)
                 }
             }
 
@@ -168,6 +179,8 @@ private class ResilientDns : Dns {
                 .sortedWith(
                     compareByDescending<Pair<Int, Triple<InetAddress, Boolean, Long>>> {
                         it.second.second
+                    }.thenBy {
+                        if (it.second.first is Inet4Address) 0 else 1
                     }.thenBy { it.second.third }.thenBy { it.first }
                 )
                 .map { it.second.first }
@@ -189,8 +202,8 @@ private class ResilientDns : Dns {
     }
 
     companion object {
-        private const val PROBE_TIMEOUT_MS = 1500
-        private const val CACHE_TTL_MS = 60 * 1000L
+        private const val PROBE_TIMEOUT_MS = 450
+        private const val CACHE_TTL_MS = 15 * 60 * 1000L
     }
 }
 `;

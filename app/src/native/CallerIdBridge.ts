@@ -3,6 +3,10 @@ import type { CallDirection } from '../models/CallLog';
 import { vendorRepo, type CallerDirectoryEntry } from '../db/vendorRepo';
 import { getDeviceContactIndex } from '../utils/contactMerge';
 
+let activeSyncDirectoryPromise: Promise<boolean> | null = null;
+let pendingSyncDirectoryAgain = false;
+let pendingSyncDirectoryEntries: CallerDirectoryEntry[] | undefined;
+
 export interface CallerIdStatus {
   platform: 'android' | 'ios' | 'other';
   isSupported: boolean;
@@ -312,15 +316,49 @@ export const CallerIdBridge = {
     if (!mod?.syncDirectory) {
       return false;
     }
+
+    if (activeSyncDirectoryPromise) {
+      pendingSyncDirectoryEntries = entries;
+      pendingSyncDirectoryAgain = true;
+      return activeSyncDirectoryPromise;
+    }
+
+    pendingSyncDirectoryEntries = undefined;
+
+    const runLoop = async (
+      initialEntries?: CallerDirectoryEntry[]
+    ): Promise<boolean> => {
+      let lastResult = false;
+      let nextEntries = initialEntries;
+
+      do {
+        pendingSyncDirectoryAgain = false;
+        const explicitEntries = nextEntries ?? pendingSyncDirectoryEntries;
+        pendingSyncDirectoryEntries = undefined;
+        nextEntries = undefined;
+
+        try {
+          let payload = explicitEntries;
+          if (!payload) {
+            const contactIndex = await getDeviceContactIndex().catch(() => null);
+            payload = await vendorRepo.getCallerDirectoryEntries(contactIndex);
+          }
+          lastResult = await mod.syncDirectory!(JSON.stringify(payload));
+        } catch {
+          lastResult = false;
+        }
+      } while (pendingSyncDirectoryAgain);
+
+      return lastResult;
+    };
+
+    const task = runLoop(entries);
+    activeSyncDirectoryPromise = task;
     try {
-      let payload = entries;
-      if (!payload) {
-        const contactIndex = await getDeviceContactIndex().catch(() => null);
-        payload = await vendorRepo.getCallerDirectoryEntries(contactIndex);
-      }
-      return await mod.syncDirectory(JSON.stringify(payload));
-    } catch {
-      return false;
+      return await task;
+    } finally {
+      activeSyncDirectoryPromise = null;
+      pendingSyncDirectoryEntries = undefined;
     }
   },
 

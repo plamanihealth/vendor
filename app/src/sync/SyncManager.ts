@@ -38,7 +38,7 @@ const META_NOTE_LAST_PULLED_AT = 'notes_last_pulled_at';
 const MAX_REFLUSH_ROUNDS = 3;
 const RECONNECT_RETRY_DELAY_MS = 2500;
 const MAX_PERMANENT_ERROR_RETRIES = 2;
-const OWNER_PROFILE_REFRESH_MIN_INTERVAL_MS = 20_000;
+const OWNER_PROFILE_REFRESH_MIN_INTERVAL_MS = 10 * 60 * 1000;
 
 export interface SyncListenerCallbacks {
   onProfileSynced?: (user: User) => void;
@@ -189,7 +189,7 @@ class SyncManagerImpl {
     await this.ingestNativeCompletedCalls();
     const flushed = await this.flushOutbox(options);
     if (flushed) {
-      await this.refreshOwnerProfilesIfNeeded();
+      void this.refreshOwnerProfilesIfNeeded();
     }
     return flushed;
   }
@@ -215,7 +215,10 @@ class SyncManagerImpl {
     try {
       const activeVendorsRes = await getActiveVendorsList();
       await vendorRepo.syncServerOwnerProfiles(activeVendorsRes.vendors);
-      await CallerIdBridge.syncDirectory();
+      await vendorRepo.reconcileWithServerVendorIds(
+        activeVendorsRes.vendors.map((v) => v.id)
+      );
+      void CallerIdBridge.syncDirectory();
       if (this.callbacks.onDataSynced) {
         await this.callbacks.onDataSynced();
       }
@@ -600,14 +603,15 @@ class SyncManagerImpl {
     await noteRepo.markNotesSynced(batch.map((row) => row.entityId));
   }
 
-  async pullAll(): Promise<boolean> {
+  async pullAll(options: { notifyDataSynced?: boolean } = {}): Promise<boolean> {
+    const { notifyDataSynced = true } = options;
     await this.ingestNativeCompletedCalls();
 
     if (this.activePullPromise) {
       return this.activePullPromise;
     }
 
-    const task = this.executePullAll();
+    const task = this.executePullAll(notifyDataSynced);
     this.activePullPromise = task;
     try {
       return await task;
@@ -616,7 +620,80 @@ class SyncManagerImpl {
     }
   }
 
-  private async executePullAll(): Promise<boolean> {
+  private async pullProfileFromServer(): Promise<void> {
+    const meResponse = await getMe();
+    const syncedUser = mapApiUserToUser(meResponse.user);
+    await profileRepo.upsertSyncedProfile(syncedUser);
+    this.callbacks.onProfileSynced?.(syncedUser);
+  }
+
+  private async pullVendorsFromServer(): Promise<void> {
+    const vendorSince = await getSyncMeta(META_VENDOR_LAST_PULLED_AT);
+    let vendorCursor: string | undefined;
+    let latestVendorPullAt: string | undefined;
+    for (;;) {
+      const res = await pullVendorsSync({
+        since: vendorSince ?? undefined,
+        limit: 100,
+        cursor: vendorCursor,
+      });
+      await vendorRepo.upsertVendorsFromServer(res.vendors);
+      latestVendorPullAt = res.serverTimestamp;
+      if (!res.hasMore || !res.nextCursor) {
+        break;
+      }
+      vendorCursor = res.nextCursor;
+    }
+    if (latestVendorPullAt) {
+      await setSyncMeta(META_VENDOR_LAST_PULLED_AT, latestVendorPullAt);
+    }
+  }
+
+  private async pullCallLogsFromServer(): Promise<void> {
+    const callLogSince = await getSyncMeta(META_CALL_LOG_LAST_PULLED_AT);
+    let callLogCursor: string | undefined;
+    let latestCallLogPullAt: string | undefined;
+    for (;;) {
+      const res = await pullCallLogsSync({
+        since: callLogSince ?? undefined,
+        limit: 100,
+        cursor: callLogCursor,
+      });
+      await callLogRepo.upsertCallLogsFromServer(res.callLogs);
+      latestCallLogPullAt = res.serverTimestamp;
+      if (!res.hasMore || !res.nextCursor) {
+        break;
+      }
+      callLogCursor = res.nextCursor;
+    }
+    if (latestCallLogPullAt) {
+      await setSyncMeta(META_CALL_LOG_LAST_PULLED_AT, latestCallLogPullAt);
+    }
+  }
+
+  private async pullNotesFromServer(): Promise<void> {
+    const noteSince = await getSyncMeta(META_NOTE_LAST_PULLED_AT);
+    let noteCursor: string | undefined;
+    let latestNotePullAt: string | undefined;
+    for (;;) {
+      const res = await pullNotesSync({
+        since: noteSince ?? undefined,
+        limit: 100,
+        cursor: noteCursor,
+      });
+      await noteRepo.upsertNotesFromServer(res.notes);
+      latestNotePullAt = res.serverTimestamp;
+      if (!res.hasMore || !res.nextCursor) {
+        break;
+      }
+      noteCursor = res.nextCursor;
+    }
+    if (latestNotePullAt) {
+      await setSyncMeta(META_NOTE_LAST_PULLED_AT, latestNotePullAt);
+    }
+  }
+
+  private async executePullAll(notifyDataSynced: boolean): Promise<boolean> {
     const token = await getAuthToken();
     if (!token) {
       await this.notifyPendingCount();
@@ -643,86 +720,16 @@ class SyncManagerImpl {
         return false;
       }
 
-      const meResponse = await getMe();
-      const syncedUser = mapApiUserToUser(meResponse.user);
-      await profileRepo.upsertSyncedProfile(syncedUser);
-      this.callbacks.onProfileSynced?.(syncedUser);
+      await Promise.all([
+        this.pullProfileFromServer(),
+        this.pullVendorsFromServer(),
+        this.pullCallLogsFromServer(),
+        this.pullNotesFromServer(),
+      ]);
 
-      // Keyset pagination pull for Vendors
-      const vendorSince = await getSyncMeta(META_VENDOR_LAST_PULLED_AT);
-      let vendorCursor: string | undefined;
-      let latestVendorPullAt: string | undefined;
-      for (;;) {
-        const res = await pullVendorsSync({
-          since: vendorSince ?? undefined,
-          limit: 100,
-          cursor: vendorCursor,
-        });
-        await vendorRepo.upsertVendorsFromServer(res.vendors);
-        latestVendorPullAt = res.serverTimestamp;
-        if (!res.hasMore || !res.nextCursor) {
-          break;
-        }
-        vendorCursor = res.nextCursor;
-      }
-      if (latestVendorPullAt) {
-        await setSyncMeta(META_VENDOR_LAST_PULLED_AT, latestVendorPullAt);
-      }
-
-      // Reconcile local synced vendors against live active server IDs so hard-deleted
-      // vendors never linger across devices.
-      const activeVendorsRes = await getActiveVendorsList();
-      await vendorRepo.syncServerOwnerProfiles(activeVendorsRes.vendors);
-      await vendorRepo.reconcileWithServerVendorIds(
-        activeVendorsRes.vendors.map((v) => v.id)
-      );
-      this.lastOwnerRefreshAtMs = Date.now();
-
-      // Keyset pagination pull for CallLogs
-      const callLogSince = await getSyncMeta(META_CALL_LOG_LAST_PULLED_AT);
-      let callLogCursor: string | undefined;
-      let latestCallLogPullAt: string | undefined;
-      for (;;) {
-        const res = await pullCallLogsSync({
-          since: callLogSince ?? undefined,
-          limit: 100,
-          cursor: callLogCursor,
-        });
-        await callLogRepo.upsertCallLogsFromServer(res.callLogs);
-        latestCallLogPullAt = res.serverTimestamp;
-        if (!res.hasMore || !res.nextCursor) {
-          break;
-        }
-        callLogCursor = res.nextCursor;
-      }
-      if (latestCallLogPullAt) {
-        await setSyncMeta(META_CALL_LOG_LAST_PULLED_AT, latestCallLogPullAt);
-      }
-
-      // Keyset pagination pull for Notes
-      const noteSince = await getSyncMeta(META_NOTE_LAST_PULLED_AT);
-      let noteCursor: string | undefined;
-      let latestNotePullAt: string | undefined;
-      for (;;) {
-        const res = await pullNotesSync({
-          since: noteSince ?? undefined,
-          limit: 100,
-          cursor: noteCursor,
-        });
-        await noteRepo.upsertNotesFromServer(res.notes);
-        latestNotePullAt = res.serverTimestamp;
-        if (!res.hasMore || !res.nextCursor) {
-          break;
-        }
-        noteCursor = res.nextCursor;
-      }
-      if (latestNotePullAt) {
-        await setSyncMeta(META_NOTE_LAST_PULLED_AT, latestNotePullAt);
-      }
-
-      await CallerIdBridge.syncDirectory();
+      void CallerIdBridge.syncDirectory();
       await this.notifyPendingCount();
-      if (this.callbacks.onDataSynced) {
+      if (notifyDataSynced && this.callbacks.onDataSynced) {
         await this.callbacks.onDataSynced();
       }
       return true;

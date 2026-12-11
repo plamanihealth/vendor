@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import {
   Building2,
@@ -12,7 +13,16 @@ import {
 } from 'lucide-react';
 import { GooglePlayButton } from '@/components/GooglePlayButton';
 import { PlamaniLogo } from '@/components/PlamaniLogo';
-import { APP_NAME, SUPPORT_EMAIL } from '@/config/site';
+import { APP_NAME, ROUTES, SITE_LINKS, SUPPORT_MAILTO } from '@/config/site';
+
+export const metadata: Metadata = {
+  alternates: {
+    canonical: SITE_LINKS.home,
+  },
+  openGraph: {
+    url: SITE_LINKS.home,
+  },
+};
 
 const FEATURES = [
   {
@@ -87,7 +97,7 @@ export default function HomePage() {
             <div className="flex flex-col gap-3 pt-2 sm:flex-row sm:items-center">
               <GooglePlayButton />
               <a
-                href={`mailto:${SUPPORT_EMAIL}`}
+                href={SUPPORT_MAILTO}
                 className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/25 bg-white/10 px-5 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-white/15"
               >
                 <Mail className="h-4 w-4" />
@@ -240,16 +250,16 @@ export default function HomePage() {
             <p className="text-sm leading-relaxed text-slate-600">
               Your personal phonebook stays local on your device and is never uploaded in
               bulk. Review our{' '}
-              <Link href="/privacy" className="font-semibold text-[#0A66C2] underline">
+              <Link href={ROUTES.privacy} className="font-semibold text-[#0A66C2] underline">
                 Privacy Policy
               </Link>
               ,{' '}
-              <Link href="/terms" className="font-semibold text-[#0A66C2] underline">
+              <Link href={ROUTES.terms} className="font-semibold text-[#0A66C2] underline">
                 Terms of Service
               </Link>
               , and{' '}
               <Link
-                href="/delete-account"
+                href={ROUTES.deleteAccount}
                 className="font-semibold text-[#0A66C2] underline"
               >
                 Account Deletion Guide
@@ -260,13 +270,13 @@ export default function HomePage() {
           <div className="flex shrink-0 flex-wrap items-center gap-3">
             <GooglePlayButton size="sm" />
             <Link
-              href="/privacy"
+              href={ROUTES.privacy}
               className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-100"
             >
               Read Privacy Policy
             </Link>
             <Link
-              href="/delete-account"
+              href={ROUTES.deleteAccount}
               className="rounded-xl bg-[#011646] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#082468]"
             >
               Data Deletion Info

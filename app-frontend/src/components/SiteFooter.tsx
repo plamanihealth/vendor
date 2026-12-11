@@ -4,8 +4,10 @@ import {
   DEVELOPER_NAME,
   NAV_LINKS,
   PACKAGE_NAME,
+  ROUTES,
   SITE_URL,
   SUPPORT_EMAIL,
+  SUPPORT_MAILTO,
 } from '@/config/site';
 import { GooglePlayButton } from './GooglePlayButton';
 import { PlamaniLogo } from './PlamaniLogo';
@@ -65,7 +67,7 @@ export function SiteFooter() {
             <ul className="mt-4 space-y-2 text-sm">
               <li>
                 <a
-                  href={`mailto:${SUPPORT_EMAIL}`}
+                  href={SUPPORT_MAILTO}
                   className="text-slate-300 transition-colors hover:text-white"
                 >
                   {SUPPORT_EMAIL}
@@ -73,7 +75,7 @@ export function SiteFooter() {
               </li>
               <li>
                 <Link
-                  href="/"
+                  href={ROUTES.home}
                   className="text-slate-300 transition-colors hover:text-white"
                 >
                   {SITE_URL.replace('https://', '')}

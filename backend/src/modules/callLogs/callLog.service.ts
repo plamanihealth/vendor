@@ -74,16 +74,8 @@ export class CallLogService {
         }
 
         if (mutation.op === 'DELETE') {
-          if (existing && existing.deletedAt === null) {
-            const deleteTimestamp = new Date();
-            await callLogRepository.updateCallLog(
-              existing.id,
-              {
-                deletedAt: deleteTimestamp,
-                updatedAt: deleteTimestamp,
-              },
-              tx
-            );
+          if (existing) {
+            await callLogRepository.deleteCallLog(existing.id, tx);
           }
           appliedMutationIds.push(mutation.mutationId);
           continue;
@@ -220,10 +212,9 @@ export class CallLogService {
         throw new ForbiddenError('Cannot clear call logs for another user vendor');
       }
 
-      const clearedCount = await callLogRepository.softDeleteForVendor(
+      const clearedCount = await callLogRepository.deleteForVendor(
         userId,
-        vendorId,
-        now
+        vendorId
       );
 
       return {

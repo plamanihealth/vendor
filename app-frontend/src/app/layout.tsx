@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { SiteFooter } from '@/components/SiteFooter';
 import { SiteHeader } from '@/components/SiteHeader';
-import { APP_NAME, DEVELOPER_NAME, SITE_URL } from '@/config/site';
+import { APP_NAME, DEVELOPER_NAME, SITE_LINKS, SITE_URL } from '@/config/site';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -13,14 +13,17 @@ export const metadata: Metadata = {
   description:
     'Dedicated B2B contact directory, live Caller ID overlay, and call follow-up notes for manufacturing vendors, suppliers, and shop owners.',
   applicationName: APP_NAME,
-  authors: [{ name: DEVELOPER_NAME, url: SITE_URL }],
+  authors: [{ name: DEVELOPER_NAME, url: SITE_LINKS.home }],
+  alternates: {
+    canonical: SITE_LINKS.home,
+  },
   icons: {
     icon: '/logo-pi.png',
     apple: '/logo-pi.png',
   },
   openGraph: {
     type: 'website',
-    url: SITE_URL,
+    url: SITE_LINKS.home,
     siteName: APP_NAME,
     title: `${APP_NAME} — Smart B2B Vendor Directory & Live Caller ID`,
     description:

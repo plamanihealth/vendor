@@ -141,7 +141,7 @@ export function useVendorController(vendorId: string): VendorControllerResult {
       }
       const match = await findMatchingDeviceContactForVendor(
         { phone: vendorPhoneRaw, phoneInt64: vendorPhoneKey },
-        { forceRefresh }
+        { forceRefresh, includeAvatar: true }
       );
       setDeviceContact(match);
     },
@@ -165,10 +165,13 @@ export function useVendorController(vendorId: string): VendorControllerResult {
         }
         return;
       }
-      const match = await findMatchingDeviceContactForVendor({
-        phone: vendorPhoneRaw,
-        phoneInt64: vendorPhoneKey,
-      });
+      const match = await findMatchingDeviceContactForVendor(
+        {
+          phone: vendorPhoneRaw,
+          phoneInt64: vendorPhoneKey,
+        },
+        { includeAvatar: true }
+      );
       if (!cancelled) {
         setDeviceContact(match);
       }
@@ -317,9 +320,11 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     }
     const { text } = noteOptionsTarget;
     setNoteOptionsTarget(null);
-    if (copyTextToClipboard(text)) {
-      showToast('Note copied');
-    }
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        showToast('Note copied');
+      }
+    });
   }, [noteOptionsTarget, showToast]);
 
   const handleChooseEditNote = useCallback(() => {

@@ -5,15 +5,21 @@ import {
   DEVELOPER_NAME,
   PACKAGE_NAME,
   POLICY_LAST_UPDATED,
+  ROUTES,
+  SITE_LINKS,
   SITE_URL,
   SUPPORT_EMAIL,
+  SUPPORT_MAILTO,
 } from '@/config/site';
 
 export const metadata: Metadata = {
   title: 'Terms of Service',
   description: `Terms of Service for using ${APP_NAME} (${PACKAGE_NAME}) provided by ${DEVELOPER_NAME}.`,
   alternates: {
-    canonical: `${SITE_URL}/terms`,
+    canonical: SITE_LINKS.terms,
+  },
+  openGraph: {
+    url: SITE_LINKS.terms,
   },
 };
 
@@ -43,7 +49,7 @@ export default function TermsOfServicePage() {
               application (<code>{PACKAGE_NAME}</code>) or visiting{' '}
               <code>{SITE_URL}</code>, you agree to be bound by these Terms of Service and
               our{' '}
-              <Link href="/privacy" className="font-semibold text-[#0A66C2] underline">
+              <Link href={ROUTES.privacy} className="font-semibold text-[#0A66C2] underline">
                 Privacy Policy
               </Link>
               . If you do not agree, please do not use the application or services.
@@ -128,7 +134,7 @@ export default function TermsOfServicePage() {
             <p>
               The {APP_NAME} name, brand logos, software code, interface designs, and
               associated trademarks remain the exclusive property of {DEVELOPER_NAME} (
-              <Link href="/" className="text-[#0A66C2] underline">
+              <Link href={ROUTES.home} className="text-[#0A66C2] underline">
                 vendor.plamani.com
               </Link>
               ). These Terms do not grant you ownership of any {DEVELOPER_NAME}{' '}
@@ -155,12 +161,12 @@ export default function TermsOfServicePage() {
             <p>
               You may stop using {APP_NAME} at any time by uninstalling the app and
               requesting cloud account deletion via our{' '}
-              <Link href="/delete-account" className="font-semibold text-[#0A66C2] underline">
+              <Link href={ROUTES.deleteAccount} className="font-semibold text-[#0A66C2] underline">
                 Account Deletion page
               </Link>
               . For questions regarding these Terms, please contact us at{' '}
               <a
-                href={`mailto:${SUPPORT_EMAIL}`}
+                href={SUPPORT_MAILTO}
                 className="font-semibold text-[#0A66C2] underline"
               >
                 {SUPPORT_EMAIL}

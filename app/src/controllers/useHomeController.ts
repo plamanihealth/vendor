@@ -148,7 +148,7 @@ export function useHomeController(): HomeControllerResult {
   useFocusEffect(
     useCallback(() => {
       void refreshCallerIdStatus();
-      void refreshDeviceContacts(true);
+      void refreshDeviceContacts();
       void SyncManager.syncNow();
     }, [refreshCallerIdStatus, refreshDeviceContacts])
   );

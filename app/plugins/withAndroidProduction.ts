@@ -5,7 +5,9 @@ import {
   AndroidConfig,
   type ConfigPlugin,
   withAndroidManifest,
+  withAppBuildGradle,
   withDangerousMod,
+  withGradleProperties,
   withMainApplication,
 } from 'expo/config-plugins';
 
@@ -209,11 +211,132 @@ private class ResilientDns : Dns {
 `;
 }
 
+const RELEASE_SIGNING_MARKER = '// Plamani release signing';
+
+interface ReleaseSigningProps {
+  storeFile: string;
+  keyAlias: string;
+  storePassword: string;
+  keyPassword: string;
+}
+
+function resolveReleaseSigningProps(projectRoot: string): ReleaseSigningProps | null {
+  const propsPath = path.join(projectRoot, 'credentials', 'keystore.properties');
+  const fileValues: Record<string, string> = {};
+
+  if (fs.existsSync(propsPath)) {
+    const lines = fs.readFileSync(propsPath, 'utf8').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) {
+        continue;
+      }
+      const eqIdx = line.indexOf('=');
+      if (eqIdx <= 0) {
+        continue;
+      }
+      const key = line.slice(0, eqIdx).trim();
+      const val = line.slice(eqIdx + 1).trim();
+      if (key && val) {
+        fileValues[key] = val;
+      }
+    }
+  }
+
+  const storeFile =
+    process.env.PLAMANI_UPLOAD_STORE_FILE?.trim() ||
+    fileValues.PLAMANI_UPLOAD_STORE_FILE ||
+    '';
+  const keyAlias =
+    process.env.PLAMANI_UPLOAD_KEY_ALIAS?.trim() ||
+    fileValues.PLAMANI_UPLOAD_KEY_ALIAS ||
+    '';
+  const storePassword =
+    process.env.PLAMANI_UPLOAD_STORE_PASSWORD?.trim() ||
+    fileValues.PLAMANI_UPLOAD_STORE_PASSWORD ||
+    '';
+  const keyPassword =
+    process.env.PLAMANI_UPLOAD_KEY_PASSWORD?.trim() ||
+    fileValues.PLAMANI_UPLOAD_KEY_PASSWORD ||
+    '';
+
+  if (!storeFile || !keyAlias || !storePassword || !keyPassword) {
+    return null;
+  }
+
+  const resolvedKeystorePath = path.resolve(projectRoot, 'android', 'app', storeFile);
+  if (!fs.existsSync(resolvedKeystorePath)) {
+    return null;
+  }
+
+  return { storeFile, keyAlias, storePassword, keyPassword };
+}
+
+function upsertGradleProperty(
+  properties: AndroidConfig.Properties.PropertiesItem[],
+  key: string,
+  value: string
+): void {
+  const existing = properties.find(
+    (item) => item.type === 'property' && item.key === key
+  );
+  if (existing && existing.type === 'property') {
+    existing.value = value;
+  } else {
+    properties.push({ type: 'property', key, value });
+  }
+}
+
 export const withAndroidProduction: ConfigPlugin<AndroidProductionPluginProps | void> = (
   config,
   props
 ) => {
   const usesCleartextTraffic = props?.usesCleartextTraffic ?? false;
+
+  config = withGradleProperties(config, (mod) => {
+    upsertGradleProperty(mod.modResults, 'android.enableMinifyInReleaseBuilds', 'true');
+    const signing = resolveReleaseSigningProps(mod.modRequest.projectRoot);
+    if (signing) {
+      upsertGradleProperty(mod.modResults, 'PLAMANI_UPLOAD_STORE_FILE', signing.storeFile);
+      upsertGradleProperty(mod.modResults, 'PLAMANI_UPLOAD_KEY_ALIAS', signing.keyAlias);
+      upsertGradleProperty(
+        mod.modResults,
+        'PLAMANI_UPLOAD_STORE_PASSWORD',
+        signing.storePassword
+      );
+      upsertGradleProperty(mod.modResults, 'PLAMANI_UPLOAD_KEY_PASSWORD', signing.keyPassword);
+    }
+    return mod;
+  });
+
+  config = withAppBuildGradle(config, (mod) => {
+    let contents = mod.modResults.contents;
+
+    if (!contents.includes(RELEASE_SIGNING_MARKER)) {
+      const releaseSigningBlock = `        ${RELEASE_SIGNING_MARKER}
+        release {
+            if (project.hasProperty('PLAMANI_UPLOAD_STORE_FILE')) {
+                storeFile file(PLAMANI_UPLOAD_STORE_FILE)
+                storePassword PLAMANI_UPLOAD_STORE_PASSWORD
+                keyAlias PLAMANI_UPLOAD_KEY_ALIAS
+                keyPassword PLAMANI_UPLOAD_KEY_PASSWORD
+            }
+        }`;
+
+      contents = contents.replace(
+        /(signingConfigs\s*\{\s*debug\s*\{[\s\S]*?\}\s*)(\})/m,
+        `$1${releaseSigningBlock}\n    $2`
+      );
+    }
+
+    contents = contents.replace(
+      /(buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?)(signingConfig\s+signingConfigs\.debug)/m,
+      "$1signingConfig project.hasProperty('PLAMANI_UPLOAD_STORE_FILE') ? signingConfigs.release : signingConfigs.debug"
+    );
+
+    mod.modResults.contents = contents;
+    return mod;
+  });
 
   config = withAndroidManifest(config, (mod) => {
     const mainApp = AndroidConfig.Manifest.getMainApplicationOrThrow(mod.modResults);

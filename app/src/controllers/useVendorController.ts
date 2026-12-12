@@ -417,7 +417,7 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     }
     const result = await openWhatsAppChat(
       vendor.phone,
-      `Hello ${vendor.name}, reaching out regarding our manufacturing order.`
+      `Hi ${vendor.name}, I have an inquiry and would like to connect with you.`
     );
     showToast(result.message);
   }, [showToast, vendor]);

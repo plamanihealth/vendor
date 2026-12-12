@@ -32,13 +32,7 @@ function parseServicesJson(raw: string): string[] {
 }
 
 function buildIndustryTag(companyName: string | null): string {
-  const cleaned = companyName?.trim() ?? '';
-  if (cleaned.length === 0) {
-    return 'Manufacturing Industry';
-  }
-  const shortCompany =
-    cleaned.replace(/\s+Manufacturing$/i, '').trim() || cleaned;
-  return `${shortCompany} • Manufacturing Industry`;
+  return companyName?.trim() ?? '';
 }
 
 function mapRowToUser(row: RawProfileRow): User {
@@ -49,7 +43,7 @@ function mapRowToUser(row: RawProfileRow): User {
     email: row.email,
     avatarUrl: row.avatar_url ?? undefined,
     companyName: row.company_name ?? '',
-    industryTag: row.industry_tag ?? buildIndustryTag(row.company_name),
+    industryTag: buildIndustryTag(row.company_name),
     phone: row.phone ?? '',
     services: parseServicesJson(row.services_json),
     callLogsClearedBefore: row.call_logs_cleared_before,
@@ -85,8 +79,10 @@ export const profileRepo = {
   async upsertSyncedProfile(user: User): Promise<User> {
     const now = user.updatedAt ?? new Date().toISOString();
 
-    await runSerializedDbWrite(async (db) => {
-      await db.runAsync(
+    await runWriteTransaction(async (txn) => {
+      await txn.runAsync('DELETE FROM user_profile WHERE id != ?', user.id);
+
+      await txn.runAsync(
         `INSERT INTO user_profile (
            id, google_sub, email, name, avatar_url, company_name, industry_tag,
            phone, services_json, call_logs_cleared_before, sync_status, updated_at

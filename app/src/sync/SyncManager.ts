@@ -108,6 +108,7 @@ function isUnrecoverableSingleItemError(
 }
 
 class SyncManagerImpl {
+  private sessionEpoch = 0;
   private activeIngestPromise: Promise<number> | null = null;
   private activeFlushPromise: Promise<boolean> | null = null;
   private flushPendingAgain = false;
@@ -185,16 +186,34 @@ class SyncManagerImpl {
     return getPendingOutboxCount();
   }
 
+  async resetForLogout(): Promise<void> {
+    this.sessionEpoch += 1;
+    this.stopListeners();
+    this.lastOwnerRefreshAtMs = 0;
+    this.flushPendingAgain = false;
+    this.pendingBypassReachability = false;
+    await Promise.allSettled([
+      this.activeIngestPromise,
+      this.activeFlushPromise,
+      this.activePullPromise,
+    ]);
+  }
+
   async syncNow(options: FlushOutboxOptions = {}): Promise<boolean> {
+    const epoch = this.sessionEpoch;
     await this.ingestNativeCompletedCalls();
+    if (epoch !== this.sessionEpoch) {
+      return false;
+    }
     const flushed = await this.flushOutbox(options);
-    if (flushed) {
+    if (flushed && epoch === this.sessionEpoch) {
       void this.refreshOwnerProfilesIfNeeded();
     }
     return flushed;
   }
 
   private async refreshOwnerProfilesIfNeeded(): Promise<void> {
+    const epoch = this.sessionEpoch;
     if (this.activePullPromise) {
       return;
     }
@@ -203,28 +222,34 @@ class SyncManagerImpl {
       return;
     }
     const token = await getAuthToken();
-    if (!token) {
+    if (!token || epoch !== this.sessionEpoch) {
       return;
     }
     const netState = await NetInfo.fetch();
-    if (netState.isConnected === false) {
+    if (netState.isConnected === false || epoch !== this.sessionEpoch) {
       return;
     }
 
     this.lastOwnerRefreshAtMs = nowMs;
     try {
       const activeVendorsRes = await getActiveVendorsList();
+      if (epoch !== this.sessionEpoch) {
+        return;
+      }
       await vendorRepo.syncServerOwnerProfiles(activeVendorsRes.vendors);
       await vendorRepo.reconcileWithServerVendorIds(
         activeVendorsRes.vendors.map((v) => v.id)
       );
+      if (epoch !== this.sessionEpoch) {
+        return;
+      }
       void CallerIdBridge.syncDirectory();
       if (this.callbacks.onDataSynced) {
         await this.callbacks.onDataSynced();
       }
     } catch (error) {
       this.lastOwnerRefreshAtMs = 0;
-      if (error instanceof ApiError && error.status === 401) {
+      if (epoch === this.sessionEpoch && error instanceof ApiError && error.status === 401) {
         await this.handleApiError(error);
       }
     }
@@ -235,19 +260,23 @@ class SyncManagerImpl {
       return this.activeIngestPromise;
     }
 
+    const epoch = this.sessionEpoch;
     const task = (async (): Promise<number> => {
       const completed = await CallerIdBridge.consumeCompletedCalls();
-      if (completed.length === 0) {
+      if (completed.length === 0 || epoch !== this.sessionEpoch) {
         return 0;
       }
 
       const profile = await profileRepo.getProfile();
-      if (!profile) {
+      if (!profile || epoch !== this.sessionEpoch) {
         return 0;
       }
 
       let insertedCount = 0;
       for (const item of completed) {
+        if (epoch !== this.sessionEpoch) {
+          break;
+        }
         const created = await callLogRepo.createCallLogLocally({
           userId: profile.id,
           vendorId: item.vendorId,
@@ -261,7 +290,7 @@ class SyncManagerImpl {
         }
       }
 
-      if (insertedCount > 0) {
+      if (insertedCount > 0 && epoch === this.sessionEpoch) {
         await this.notifyPendingCount();
         if (this.callbacks.onDataSynced) {
           await this.callbacks.onDataSynced();
@@ -289,18 +318,26 @@ class SyncManagerImpl {
       return this.activeFlushPromise;
     }
 
+    const epoch = this.sessionEpoch;
     const runLoop = async (): Promise<boolean> => {
       let lastResult = true;
       let rounds = 0;
 
       do {
+        if (epoch !== this.sessionEpoch) {
+          return false;
+        }
         this.flushPendingAgain = false;
         const bypassReachabilityCheck = this.pendingBypassReachability;
         this.pendingBypassReachability = false;
         rounds += 1;
 
-        lastResult = await this.executeFlushOutbox(bypassReachabilityCheck);
-      } while (this.flushPendingAgain && rounds < MAX_REFLUSH_ROUNDS);
+        lastResult = await this.executeFlushOutbox(bypassReachabilityCheck, epoch);
+      } while (
+        this.flushPendingAgain &&
+        rounds < MAX_REFLUSH_ROUNDS &&
+        epoch === this.sessionEpoch
+      );
 
       return lastResult;
     };
@@ -314,15 +351,19 @@ class SyncManagerImpl {
     }
   }
 
-  private async executeFlushOutbox(bypassReachabilityCheck: boolean): Promise<boolean> {
+  private async executeFlushOutbox(
+    bypassReachabilityCheck: boolean,
+    epoch: number = this.sessionEpoch
+  ): Promise<boolean> {
     const token = await getAuthToken();
-    if (!token) {
+    if (!token || epoch !== this.sessionEpoch) {
       await this.notifyPendingCount();
       return false;
     }
 
     const netState = await NetInfo.fetch();
     if (
+      epoch !== this.sessionEpoch ||
       netState.isConnected === false ||
       (!bypassReachabilityCheck && netState.isInternetReachable === false)
     ) {
@@ -334,6 +375,9 @@ class SyncManagerImpl {
 
     try {
       const items = await getPendingOutboxItems();
+      if (epoch !== this.sessionEpoch) {
+        return false;
+      }
       if (items.length === 0) {
         this.clearReconnectRetryTimer();
         await this.notifyPendingCount();
@@ -342,6 +386,9 @@ class SyncManagerImpl {
 
       let idx = 0;
       while (idx < items.length) {
+        if (epoch !== this.sessionEpoch) {
+          return false;
+        }
         const current = items[idx];
 
         if (current.entityType === 'PROFILE') {
@@ -620,23 +667,34 @@ class SyncManagerImpl {
     }
   }
 
-  private async pullProfileFromServer(): Promise<void> {
+  private async pullProfileFromServer(epoch: number): Promise<void> {
     const meResponse = await getMe();
+    if (epoch !== this.sessionEpoch) {
+      return;
+    }
     const syncedUser = mapApiUserToUser(meResponse.user);
     await profileRepo.upsertSyncedProfile(syncedUser);
-    this.callbacks.onProfileSynced?.(syncedUser);
+    if (epoch === this.sessionEpoch) {
+      this.callbacks.onProfileSynced?.(syncedUser);
+    }
   }
 
-  private async pullVendorsFromServer(): Promise<void> {
+  private async pullVendorsFromServer(epoch: number): Promise<void> {
     const vendorSince = await getSyncMeta(META_VENDOR_LAST_PULLED_AT);
     let vendorCursor: string | undefined;
     let latestVendorPullAt: string | undefined;
     for (;;) {
+      if (epoch !== this.sessionEpoch) {
+        return;
+      }
       const res = await pullVendorsSync({
         since: vendorSince ?? undefined,
         limit: 100,
         cursor: vendorCursor,
       });
+      if (epoch !== this.sessionEpoch) {
+        return;
+      }
       await vendorRepo.upsertVendorsFromServer(res.vendors);
       latestVendorPullAt = res.serverTimestamp;
       if (!res.hasMore || !res.nextCursor) {
@@ -644,21 +702,27 @@ class SyncManagerImpl {
       }
       vendorCursor = res.nextCursor;
     }
-    if (latestVendorPullAt) {
+    if (latestVendorPullAt && epoch === this.sessionEpoch) {
       await setSyncMeta(META_VENDOR_LAST_PULLED_AT, latestVendorPullAt);
     }
   }
 
-  private async pullCallLogsFromServer(): Promise<void> {
+  private async pullCallLogsFromServer(epoch: number): Promise<void> {
     const callLogSince = await getSyncMeta(META_CALL_LOG_LAST_PULLED_AT);
     let callLogCursor: string | undefined;
     let latestCallLogPullAt: string | undefined;
     for (;;) {
+      if (epoch !== this.sessionEpoch) {
+        return;
+      }
       const res = await pullCallLogsSync({
         since: callLogSince ?? undefined,
         limit: 100,
         cursor: callLogCursor,
       });
+      if (epoch !== this.sessionEpoch) {
+        return;
+      }
       await callLogRepo.upsertCallLogsFromServer(res.callLogs);
       latestCallLogPullAt = res.serverTimestamp;
       if (!res.hasMore || !res.nextCursor) {
@@ -666,21 +730,27 @@ class SyncManagerImpl {
       }
       callLogCursor = res.nextCursor;
     }
-    if (latestCallLogPullAt) {
+    if (latestCallLogPullAt && epoch === this.sessionEpoch) {
       await setSyncMeta(META_CALL_LOG_LAST_PULLED_AT, latestCallLogPullAt);
     }
   }
 
-  private async pullNotesFromServer(): Promise<void> {
+  private async pullNotesFromServer(epoch: number): Promise<void> {
     const noteSince = await getSyncMeta(META_NOTE_LAST_PULLED_AT);
     let noteCursor: string | undefined;
     let latestNotePullAt: string | undefined;
     for (;;) {
+      if (epoch !== this.sessionEpoch) {
+        return;
+      }
       const res = await pullNotesSync({
         since: noteSince ?? undefined,
         limit: 100,
         cursor: noteCursor,
       });
+      if (epoch !== this.sessionEpoch) {
+        return;
+      }
       await noteRepo.upsertNotesFromServer(res.notes);
       latestNotePullAt = res.serverTimestamp;
       if (!res.hasMore || !res.nextCursor) {
@@ -688,20 +758,21 @@ class SyncManagerImpl {
       }
       noteCursor = res.nextCursor;
     }
-    if (latestNotePullAt) {
+    if (latestNotePullAt && epoch === this.sessionEpoch) {
       await setSyncMeta(META_NOTE_LAST_PULLED_AT, latestNotePullAt);
     }
   }
 
   private async executePullAll(notifyDataSynced: boolean): Promise<boolean> {
+    const epoch = this.sessionEpoch;
     const token = await getAuthToken();
-    if (!token) {
+    if (!token || epoch !== this.sessionEpoch) {
       await this.notifyPendingCount();
       return false;
     }
 
     const netState = await NetInfo.fetch();
-    if (netState.isConnected === false) {
+    if (netState.isConnected === false || epoch !== this.sessionEpoch) {
       await this.notifyPendingCount();
       return false;
     }
@@ -711,7 +782,7 @@ class SyncManagerImpl {
     try {
       const flushed = await this.flushOutbox({ bypassReachabilityCheck: true });
 
-      if (!(await getAuthToken())) {
+      if (epoch !== this.sessionEpoch || !(await getAuthToken())) {
         return false;
       }
 
@@ -721,11 +792,15 @@ class SyncManagerImpl {
       }
 
       await Promise.all([
-        this.pullProfileFromServer(),
-        this.pullVendorsFromServer(),
-        this.pullCallLogsFromServer(),
-        this.pullNotesFromServer(),
+        this.pullProfileFromServer(epoch),
+        this.pullVendorsFromServer(epoch),
+        this.pullCallLogsFromServer(epoch),
+        this.pullNotesFromServer(epoch),
       ]);
+
+      if (epoch !== this.sessionEpoch) {
+        return false;
+      }
 
       void CallerIdBridge.syncDirectory();
       await this.notifyPendingCount();
@@ -734,7 +809,9 @@ class SyncManagerImpl {
       }
       return true;
     } catch (error) {
-      await this.handleApiError(error);
+      if (epoch === this.sessionEpoch) {
+        await this.handleApiError(error);
+      }
       await this.notifyPendingCount();
       return false;
     } finally {

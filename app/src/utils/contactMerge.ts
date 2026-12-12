@@ -274,9 +274,9 @@ export async function findMatchingDeviceContactForVendor(
 
 /**
  * Merges vendor profile using strict 3-tier priority:
- * 1. Primary: Local device contact details
- * 2. Secondary: User's own saved vendor record
- * 3. Fallback: Registered Plamani owner's public business profile
+ * 1. Primary: User's own saved vendor record
+ * 2. Secondary: Registered Plamani user's public business profile
+ * 3. Fallback: Local device contact details
  */
 export function mergeDeviceContactWithVendor(
   vendor: Vendor,
@@ -290,27 +290,28 @@ export function mergeDeviceContactWithVendor(
         ? [vendor.category.trim()]
         : [];
   const ownerServices = owner?.services ?? [];
+  const deviceServices = deviceContact?.services ?? [];
 
   const mergedServices =
-    deviceContact && deviceContact.services.length > 0
-      ? deviceContact.services
-      : vendorServices.length > 0
-        ? vendorServices
-        : ownerServices;
+    vendorServices.length > 0
+      ? vendorServices
+      : ownerServices.length > 0
+        ? ownerServices
+        : deviceServices;
 
   const ownerNameFallback = owner?.name?.trim() || '';
   const ownerCompanyFallback = owner?.companyName?.trim() || '';
 
   return {
     ...vendor,
-    name: deviceContact?.name || vendor.name.trim() || ownerNameFallback,
-    company: deviceContact?.company || vendor.company.trim() || ownerCompanyFallback,
-    phone: deviceContact?.primaryPhoneDisplay || vendor.phone,
+    name: vendor.name.trim() || ownerNameFallback || deviceContact?.name || '',
+    company: vendor.company.trim() || ownerCompanyFallback || deviceContact?.company || '',
+    phone: vendor.phone || deviceContact?.primaryPhoneDisplay || '',
     services: mergedServices,
-    location: deviceContact?.location || vendor.location,
-    memoryTag: deviceContact?.note || vendor.memoryTag,
+    location: vendor.location || deviceContact?.location,
+    memoryTag: vendor.memoryTag.trim() || deviceContact?.note || '',
     email: deviceContact?.email || undefined,
-    avatarUri: deviceContact?.imageUri || owner?.avatarUrl || undefined,
+    avatarUri: owner?.avatarUrl || deviceContact?.imageUri || undefined,
     isDeviceContactMatched: Boolean(deviceContact),
   };
 }

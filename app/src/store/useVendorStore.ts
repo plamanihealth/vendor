@@ -85,13 +85,29 @@ export const useVendorStore = create<VendorState>((set, get) => ({
   },
 
   hydrateFromDatabase: async () => {
+    const userId = getCurrentUserId();
+    if (!userId) {
+      set({
+        vendors: [],
+        callLogsByVendor: {},
+        pendingSyncCount: 0,
+        isHydrating: false,
+      });
+      return;
+    }
+
     set({ isHydrating: true });
     try {
       const [vendors, callLogsByVendor, pendingSyncCount] = await Promise.all([
-        vendorRepo.getActiveVendors(),
-        callLogRepo.getActiveCallLogsByVendorMap(),
+        vendorRepo.getActiveVendors(userId),
+        callLogRepo.getActiveCallLogsByVendorMap(userId),
         getPendingOutboxCount(),
       ]);
+
+      if (getCurrentUserId() !== userId) {
+        set({ isHydrating: false });
+        return;
+      }
 
       set({
         vendors,

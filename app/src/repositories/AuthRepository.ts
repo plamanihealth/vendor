@@ -8,8 +8,11 @@ import {
   saveAuthToken,
 } from '../api/client';
 import { appConfig } from '../config/env';
+import { clearAllDatabaseTables } from '../db/database';
 import { mapApiUserToUser, profileRepo } from '../db/profileRepo';
 import type { UpdateUserProfileInput, User } from '../models/User';
+import { CallerIdBridge } from '../native/CallerIdBridge';
+import { SyncManager } from '../sync/SyncManager';
 
 export type GoogleSignInOutcome =
   | { status: 'success'; user: User; token: string }
@@ -66,6 +69,13 @@ class NativeGoogleAuthRepository implements IAuthRepository {
     const authResponse = await postGoogleAuth(idToken);
     const jwt = authResponse.token;
     const syncedUser = mapApiUserToUser(authResponse.user);
+
+    await SyncManager.resetForLogout();
+    const existingProfile = await profileRepo.getProfile();
+    if (!existingProfile || existingProfile.id !== syncedUser.id) {
+      await clearAllDatabaseTables();
+      await CallerIdBridge.clearDirectory();
+    }
 
     await saveAuthToken(jwt);
     await profileRepo.upsertSyncedProfile(syncedUser);

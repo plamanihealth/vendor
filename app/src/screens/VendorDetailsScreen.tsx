@@ -171,8 +171,8 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
             <View style={styles.heroTextCol}>
               <Text style={styles.vendorName}>{vendor.name}</Text>
               {vendor.company ? <Text style={styles.companyName}>{vendor.company}</Text> : null}
-              {vendor.memoryTag ? (
-                <Text style={styles.memoryTag}>{vendor.memoryTag}</Text>
+              {vendor.memoryTag.trim() ? (
+                <Text style={styles.memoryTag}>{vendor.memoryTag.trim()}</Text>
               ) : null}
             </View>
           </View>
@@ -180,7 +180,7 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
           {vendor.services.length > 0 ? (
             <View style={styles.chipsRow}>
               {vendor.services.map((service) => (
-                <ServiceChip key={service} label={service} showLeadingIcon />
+                <ServiceChip key={service} label={service} />
               ))}
             </View>
           ) : null}
@@ -342,7 +342,7 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
         initialValues={{
           name: rawVendor?.name ?? vendor.name,
           phone: rawVendor?.phone ?? vendor.phone,
-          memoryTag: rawVendor?.memoryTag ?? vendor.memoryTag,
+          memoryTag: rawVendor?.memoryTag ?? '',
         }}
         onClose={closeEditVendor}
         onSave={handleUpdateVendor}

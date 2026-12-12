@@ -108,7 +108,7 @@ function mapVendorRow(
     userId: row.user_id,
     name: row.name,
     company: row.company_name ?? '',
-    memoryTag: row.memory_tag ?? row.name.toLowerCase(),
+    memoryTag: row.memory_tag?.trim() ?? '',
     category: row.category ?? undefined,
     services: parseServicesJson(row.services_json),
     phone: row.phone_raw,
@@ -150,6 +150,7 @@ async function assertUniqueActiveVendorPhone(
   txn: {
     getFirstAsync: <T>(source: string, ...params: (string | number | null)[]) => Promise<T | null>;
   },
+  userId: string,
   phoneInt64Num: number,
   excludeVendorId?: string
 ): Promise<void> {
@@ -160,15 +161,17 @@ async function assertUniqueActiveVendorPhone(
   const duplicate = excludeVendorId
     ? await txn.getFirstAsync<{ id: string; name: string }>(
         `SELECT id, name FROM vendors
-         WHERE phone_int64 = ? AND id != ? AND deleted_at IS NULL
+         WHERE user_id = ? AND phone_int64 = ? AND id != ? AND deleted_at IS NULL
          LIMIT 1`,
+        userId,
         phoneInt64Num,
         excludeVendorId
       )
     : await txn.getFirstAsync<{ id: string; name: string }>(
         `SELECT id, name FROM vendors
-         WHERE phone_int64 = ? AND deleted_at IS NULL
+         WHERE user_id = ? AND phone_int64 = ? AND deleted_at IS NULL
          LIMIT 1`,
+        userId,
         phoneInt64Num
       );
 
@@ -178,12 +181,24 @@ async function assertUniqueActiveVendorPhone(
 }
 
 export const vendorRepo = {
-  async getActiveVendors(): Promise<Vendor[]> {
+  async getActiveVendors(userId?: string): Promise<Vendor[]> {
     const db = await getDatabase();
+    let scopedUserId = userId;
+    if (scopedUserId === undefined) {
+      const profileRow = await db.getFirstAsync<{ id: string }>(
+        'SELECT id FROM user_profile LIMIT 1'
+      );
+      scopedUserId = profileRow?.id ?? '';
+    }
+    if (!scopedUserId) {
+      return [];
+    }
+
     const rows = await db.getAllAsync<RawVendorRow>(
       `SELECT * FROM vendors
-       WHERE deleted_at IS NULL
-       ORDER BY updated_at DESC, name ASC`
+       WHERE user_id = ? AND deleted_at IS NULL
+       ORDER BY updated_at DESC, name ASC`,
+      scopedUserId
     );
 
     const callRows = await db.getAllAsync<{
@@ -193,8 +208,9 @@ export const vendorRepo = {
     }>(
       `SELECT vendor_id, direction, called_at
        FROM call_logs
-       WHERE deleted_at IS NULL
-       ORDER BY called_at DESC`
+       WHERE user_id = ? AND deleted_at IS NULL
+       ORDER BY called_at DESC`,
+      scopedUserId
     );
 
     const latestCallMap = new Map<string, { direction: string; called_at: string }>();
@@ -241,7 +257,7 @@ export const vendorRepo = {
     const trimmedName = input.name.trim();
     const trimmedTag = input.memoryTag?.trim() ?? '';
     const companyName = input.company?.trim() || null;
-    const memoryTag = trimmedTag.length > 0 ? trimmedTag : trimmedName.toLowerCase();
+    const memoryTag = trimmedTag.length > 0 ? trimmedTag : null;
     const services = input.services && input.services.length > 0 ? input.services : [];
     const avatarTone = getAvatarToneForIndex(currentCount);
     const vendorId = generateUuid();
@@ -249,7 +265,7 @@ export const vendorRepo = {
     const phoneInt64Num = Number(normalized.int64String || '0');
 
     await runWriteTransaction(async (txn) => {
-      await assertUniqueActiveVendorPhone(txn, phoneInt64Num);
+      await assertUniqueActiveVendorPhone(txn, userId, phoneInt64Num);
 
       await txn.runAsync(
         `INSERT INTO vendors (
@@ -301,7 +317,7 @@ export const vendorRepo = {
       userId,
       name: trimmedName,
       company: companyName ?? '',
-      memoryTag,
+      memoryTag: memoryTag ?? '',
       category: input.category?.trim(),
       services,
       phone: normalized.display,
@@ -334,16 +350,20 @@ export const vendorRepo = {
 
     const normalized = normalizePhoneNumber(input.phone);
     const trimmedName = input.name.trim();
-    const trimmedTag = input.memoryTag?.trim() ?? '';
     const memoryTag =
-      trimmedTag.length > 0
-        ? trimmedTag
-        : existingRow.memory_tag ?? trimmedName.toLowerCase();
+      input.memoryTag !== undefined
+        ? input.memoryTag.trim() || null
+        : existingRow.memory_tag?.trim() || null;
     const now = new Date().toISOString();
     const phoneInt64Num = Number(normalized.int64String || '0');
 
     await runWriteTransaction(async (txn) => {
-      await assertUniqueActiveVendorPhone(txn, phoneInt64Num, vendorId);
+      await assertUniqueActiveVendorPhone(
+        txn,
+        existingRow.user_id,
+        phoneInt64Num,
+        vendorId
+      );
 
       await txn.runAsync(
         `UPDATE vendors
@@ -674,13 +694,26 @@ export const vendorRepo = {
   },
 
   async getCallerDirectoryEntries(
-    contactIndex: ContactIndexCache | null = null
+    contactIndex: ContactIndexCache | null = null,
+    userId?: string
   ): Promise<CallerDirectoryEntry[]> {
     const db = await getDatabase();
+    let scopedUserId = userId;
+    if (scopedUserId === undefined) {
+      const profileRow = await db.getFirstAsync<{ id: string }>(
+        'SELECT id FROM user_profile LIMIT 1'
+      );
+      scopedUserId = profileRow?.id ?? '';
+    }
+    if (!scopedUserId) {
+      return [];
+    }
+
     const rows = await db.getAllAsync<RawVendorRow>(
       `SELECT *
        FROM vendors
-       WHERE deleted_at IS NULL AND phone_int64 > 0`
+       WHERE user_id = ? AND deleted_at IS NULL AND phone_int64 > 0`,
+      scopedUserId
     );
 
     const callRows = await db.getAllAsync<{
@@ -691,8 +724,9 @@ export const vendorRepo = {
     }>(
       `SELECT vendor_id, direction, duration_seconds, called_at
        FROM call_logs
-       WHERE deleted_at IS NULL
-       ORDER BY called_at DESC`
+       WHERE user_id = ? AND deleted_at IS NULL
+       ORDER BY called_at DESC`,
+      scopedUserId
     );
 
     const latestCallSummaryMap = new Map<string, string>();

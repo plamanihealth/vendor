@@ -14,12 +14,7 @@ import {
 } from '../native/CallerIdBridge';
 import { useAuthStore } from '../store/useAuthStore';
 import { theme } from '../theme/theme';
-import {
-  getCallerIdBannerCopy,
-  isCallerIdSetupComplete,
-  openDevicePermissionSettings,
-  routeNextCallerIdPermission,
-} from '../utils/callerIdPermissions';
+import { openDevicePermissionSettings } from '../utils/callerIdPermissions';
 import { formatUserProfileShareMessage, shareTextContent } from '../utils/linking';
 
 type Props = NativeStackScreenProps<MainStackParamList, 'ProfileSettings'>;
@@ -49,14 +44,6 @@ export const ProfileSettingsScreen: React.FC<Props> = ({ navigation }) => {
     };
   }, [refreshCallerIdStatus]);
 
-  const handleConfigureCallerId = useCallback(async () => {
-    const updatedStatus = await routeNextCallerIdPermission(callerIdStatus);
-    setCallerIdStatus(updatedStatus);
-  }, [callerIdStatus]);
-
-  const isCallerIdReady = isCallerIdSetupComplete(callerIdStatus);
-  const callerIdStepCopy = getCallerIdBannerCopy(callerIdStatus);
-
   const handleShareProfile = useCallback(() => {
     void shareTextContent(
       `${user.fullName} — Plamani Business Card`,
@@ -69,8 +56,8 @@ export const ProfileSettingsScreen: React.FC<Props> = ({ navigation }) => {
     await logout();
   }, [logout]);
 
-  const shortCompany =
-    user.companyName.replace(/\s+Manufacturing$/i, '').trim() || user.companyName;
+  const companyLabel = user.companyName.trim();
+  const shortCompany = companyLabel || 'Plamani';
 
   return (
     <ScreenWrapper backgroundColor={theme.colors.surfaceCard}>
@@ -106,7 +93,9 @@ export const ProfileSettingsScreen: React.FC<Props> = ({ navigation }) => {
             tone="secondary"
           />
           <Text style={styles.fullName}>{user.fullName}</Text>
-          <Text style={styles.industryTag}>{user.industryTag}</Text>
+          {companyLabel ? (
+            <Text style={styles.industryTag}>{companyLabel}</Text>
+          ) : null}
         </View>
 
         <View style={styles.menuList}>
@@ -123,35 +112,6 @@ export const ProfileSettingsScreen: React.FC<Props> = ({ navigation }) => {
             </View>
             <MaterialIcons name="chevron-right" size={20} color={theme.colors.textOutline} />
           </Pressable>
-
-          {callerIdStatus.isSupported ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => void handleConfigureCallerId()}
-              style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
-            >
-              <View style={styles.menuLeft}>
-                <View style={styles.menuIconTile}>
-                  <MaterialIcons
-                    name="perm-phone-msg"
-                    size={20}
-                    color={theme.colors.actionBlue}
-                  />
-                </View>
-                <View style={styles.menuTitleCol}>
-                  <Text style={styles.menuTitle}>Vendor Caller ID</Text>
-                  <Text style={styles.menuSubtitle}>
-                    {isCallerIdReady
-                      ? callerIdStatus.platform === 'ios'
-                        ? 'Call Directory active'
-                        : 'Caller ID & Overlay active'
-                      : callerIdStepCopy.description}
-                  </Text>
-                </View>
-              </View>
-              <MaterialIcons name="chevron-right" size={20} color={theme.colors.textOutline} />
-            </Pressable>
-          ) : null}
 
           {callerIdStatus.isSupported && callerIdStatus.platform === 'android' ? (
             <Pressable

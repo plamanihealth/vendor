@@ -38,6 +38,7 @@ export const VendorRowCard: React.FC<VendorRowCardProps> = React.memo(
     const direction = callLog?.direction ?? vendor.callDirection;
     const timeLabel = callLog?.timeLabel ?? vendor.lastCallTime;
     const isMissed = direction === 'missed';
+    const memoryTagText = vendor.memoryTag.trim();
 
     const directionColor =
       direction === 'incoming'
@@ -49,7 +50,9 @@ export const VendorRowCard: React.FC<VendorRowCardProps> = React.memo(
     return (
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${vendor.name}, ${vendor.memoryTag}`}
+        accessibilityLabel={
+          memoryTagText ? `${vendor.name}, ${memoryTagText}` : vendor.name
+        }
         accessibilityState={isSelectionMode ? { selected: isSelected } : undefined}
         onPress={() => onPress(vendor)}
         onLongPress={onLongPress ? () => onLongPress(vendor) : undefined}
@@ -84,9 +87,11 @@ export const VendorRowCard: React.FC<VendorRowCardProps> = React.memo(
           <Text numberOfLines={1} style={styles.vendorName}>
             {vendor.name}
           </Text>
-          <Text numberOfLines={1} style={styles.memoryTag}>
-            {vendor.memoryTag}
-          </Text>
+          {memoryTagText ? (
+            <Text numberOfLines={1} style={styles.memoryTag}>
+              {memoryTagText}
+            </Text>
+          ) : null}
         </View>
 
         {variant === 'recents' ? (

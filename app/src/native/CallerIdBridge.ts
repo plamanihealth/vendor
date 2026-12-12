@@ -3,6 +3,7 @@ import type { CallDirection } from '../models/CallLog';
 import { vendorRepo, type CallerDirectoryEntry } from '../db/vendorRepo';
 import { getDeviceContactIndex } from '../utils/contactMerge';
 
+let directoryEpoch = 0;
 let activeSyncDirectoryPromise: Promise<boolean> | null = null;
 let pendingSyncDirectoryAgain = false;
 let pendingSyncDirectoryEntries: CallerDirectoryEntry[] | undefined;
@@ -332,6 +333,7 @@ export const CallerIdBridge = {
       let nextEntries = initialEntries;
 
       do {
+        const epoch = directoryEpoch;
         pendingSyncDirectoryAgain = false;
         const explicitEntries = nextEntries ?? pendingSyncDirectoryEntries;
         pendingSyncDirectoryEntries = undefined;
@@ -342,6 +344,10 @@ export const CallerIdBridge = {
           if (!payload) {
             const contactIndex = await getDeviceContactIndex().catch(() => null);
             payload = await vendorRepo.getCallerDirectoryEntries(contactIndex);
+          }
+          if (epoch !== directoryEpoch) {
+            lastResult = false;
+            break;
           }
           lastResult = await mod.syncDirectory!(JSON.stringify(payload));
         } catch {
@@ -363,6 +369,13 @@ export const CallerIdBridge = {
   },
 
   async clearDirectory(): Promise<boolean> {
+    directoryEpoch += 1;
+    pendingSyncDirectoryAgain = false;
+    pendingSyncDirectoryEntries = undefined;
+    if (activeSyncDirectoryPromise) {
+      await activeSyncDirectoryPromise.catch(() => false);
+    }
+
     const mod = getNativeModule();
     if (!mod?.clearDirectory) {
       return false;

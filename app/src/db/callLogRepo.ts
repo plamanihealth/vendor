@@ -95,19 +95,34 @@ async function replacePendingWithDeleteOutbox(
 }
 
 export const callLogRepo = {
-  async getActiveCallLogsByVendorMap(): Promise<Record<string, CallLogEntry[]>> {
+  async getActiveCallLogsByVendorMap(
+    userId?: string
+  ): Promise<Record<string, CallLogEntry[]>> {
     const db = await getDatabase();
+    let scopedUserId = userId;
+    if (scopedUserId === undefined) {
+      const profileRow = await db.getFirstAsync<{ id: string }>(
+        'SELECT id FROM user_profile LIMIT 1'
+      );
+      scopedUserId = profileRow?.id ?? '';
+    }
+    if (!scopedUserId) {
+      return {};
+    }
+
     const logRows = await db.getAllAsync<RawCallLogRow>(
       `SELECT * FROM call_logs
-       WHERE deleted_at IS NULL
-       ORDER BY called_at DESC`
+       WHERE user_id = ? AND deleted_at IS NULL
+       ORDER BY called_at DESC`,
+      scopedUserId
     );
 
     const noteRows = await db.getAllAsync<RawNoteRow>(
       `SELECT id, vendor_id, call_log_id, content, noted_at, sync_status, updated_at
        FROM vendor_notes
-       WHERE deleted_at IS NULL
-       ORDER BY noted_at ASC`
+       WHERE user_id = ? AND deleted_at IS NULL
+       ORDER BY noted_at ASC`,
+      scopedUserId
     );
 
     const notesByLogId = new Map<string, CallLogNote[]>();

@@ -8,3 +8,8 @@
 node_modules/
 dist/
 *.log
+*.jks
+*.keystore
+credentials/
+keystore.properties
+playstore-assets/

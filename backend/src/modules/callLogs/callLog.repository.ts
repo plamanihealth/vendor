@@ -113,13 +113,17 @@ export class CallLogRepository {
         userId: params.userId,
         deletedAt: null,
         ...(params.vendorId ? { vendorId: params.vendorId } : {}),
-        ...(params.onlyMissed ? { direction: 'MISSED' } : {}),
+        ...(params.onlyMissed
+          ? { direction: 'MISSED' }
+          : !params.vendorId
+            ? { direction: { not: 'MANUAL' } }
+            : {}),
         ...cursorFilter,
       },
       include: {
         notes: {
           where: { deletedAt: null },
-          orderBy: [{ notedAt: 'asc' }, { id: 'asc' }],
+          orderBy: [{ notedAt: 'desc' }, { id: 'desc' }],
         },
       },
       orderBy: [{ calledAt: 'desc' }, { id: 'desc' }],

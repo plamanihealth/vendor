@@ -3,6 +3,8 @@ import type { CallDirection, DateGroup } from './Vendor';
 
 export type { CallDirection, DateGroup };
 
+export type FollowUpStatus = 'PENDING' | 'DONE' | 'CLEARED';
+
 export interface CallLogNote {
   id: string;
   vendorId?: string;
@@ -10,6 +12,9 @@ export interface CallLogNote {
   text: string;
   timestamp: string;
   notedAt?: string;
+  followUpAt?: string | null;
+  followUpStatus?: FollowUpStatus | null;
+  deletedAt?: string | null;
   syncStatus?: SyncStatus;
   updatedAt?: string;
 }
@@ -30,4 +35,17 @@ export interface CallLogEntry {
   timestampMs: number;
   syncStatus?: SyncStatus;
   notes: CallLogNote[];
+}
+
+export interface FollowUpItem {
+  noteId: string;
+  vendorId: string;
+  contactName: string;
+  contactPhone: string;
+  text: string;
+  followUpAt: string;
+  followUpAtMs: number;
+  followUpStatus: FollowUpStatus;
+  notedAt: string;
+  updatedAt: string;
 }

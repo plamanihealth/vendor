@@ -8,7 +8,6 @@ import type { UpdateUserProfileInput, User } from '../models/User';
 import { CallerIdBridge } from '../native/CallerIdBridge';
 import { authRepository } from '../repositories/AuthRepository';
 import { SyncManager } from '../sync/SyncManager';
-import { invalidateDeviceContactCache } from '../utils/contactMerge';
 
 const EMPTY_USER: User = {
   id: '',
@@ -75,7 +74,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         await authRepository.signOut();
         await clearAllDatabaseTables();
         await CallerIdBridge.clearDirectory();
-        invalidateDeviceContactCache();
       }
       set({
         isAuthenticated: false,
@@ -141,7 +139,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     await authRepository.signOut();
     await clearAllDatabaseTables();
     await CallerIdBridge.clearDirectory();
-    invalidateDeviceContactCache();
     set({
       isAuthenticated: false,
       idToken: null,

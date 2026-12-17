@@ -27,6 +27,7 @@ import {
 } from '../db/outboxRepo';
 import { mapApiUserToUser, profileRepo } from '../db/profileRepo';
 import { vendorRepo } from '../db/vendorRepo';
+import type { FollowUpStatus } from '../models/CallLog';
 import type { User } from '../models/User';
 import { CallerIdBridge } from '../native/CallerIdBridge';
 import { logger } from '../utils/logger';
@@ -593,7 +594,6 @@ class SyncManagerImpl {
         name: string;
         companyName?: string | null;
         memoryTag?: string | null;
-        category?: string | null;
         phoneRaw: string;
       }>(row)
     );
@@ -626,7 +626,7 @@ class SyncManagerImpl {
       buildSyncMutation<{
         vendorId: string;
         osCallKey?: string | null;
-        direction: 'INCOMING' | 'OUTGOING' | 'MISSED';
+        direction: 'INCOMING' | 'OUTGOING' | 'MISSED' | 'MANUAL';
         durationSeconds: number;
         calledAt: string;
       }>(row)
@@ -643,6 +643,8 @@ class SyncManagerImpl {
         callLogId?: string | null;
         content: string;
         notedAt: string;
+        followUpAt?: string | null;
+        followUpStatus?: FollowUpStatus | null;
       }>(row)
     );
 

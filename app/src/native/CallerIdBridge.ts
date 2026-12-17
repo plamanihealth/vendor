@@ -1,7 +1,6 @@
 import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 import type { CallDirection } from '../models/CallLog';
 import { vendorRepo, type CallerDirectoryEntry } from '../db/vendorRepo';
-import { getDeviceContactIndex } from '../utils/contactMerge';
 
 let directoryEpoch = 0;
 let activeSyncDirectoryPromise: Promise<boolean> | null = null;
@@ -14,7 +13,6 @@ export interface CallerIdStatus {
   apiLevel: number;
   isCallScreeningRoleSupported: boolean;
   isIgnoringBatteryOptimizations: boolean;
-  hasContactsPermission: boolean;
   hasCallScreeningRole: boolean;
   hasOverlayPermission: boolean;
   hasPhonePermissions: boolean;
@@ -27,7 +25,6 @@ export const DEFAULT_CALLER_ID_STATUS: CallerIdStatus = {
   apiLevel: 0,
   isCallScreeningRoleSupported: false,
   isIgnoringBatteryOptimizations: true,
-  hasContactsPermission: false,
   hasCallScreeningRole: false,
   hasOverlayPermission: false,
   hasPhonePermissions: false,
@@ -36,7 +33,6 @@ export const DEFAULT_CALLER_ID_STATUS: CallerIdStatus = {
 
 export interface RuntimePermissionsResult {
   granted: boolean;
-  hasContactsPermission: boolean;
   hasPhonePermissions: boolean;
   canAskAgain: boolean;
 }
@@ -55,7 +51,6 @@ interface NativeCallerIdModule {
     apiLevel?: number;
     isCallScreeningRoleSupported?: boolean;
     isIgnoringBatteryOptimizations?: boolean;
-    hasContactsPermission?: boolean;
     hasCallScreeningRole?: boolean;
     hasOverlayPermission?: boolean;
     hasPhonePermissions?: boolean;
@@ -63,7 +58,6 @@ interface NativeCallerIdModule {
   }>;
   requestRuntimePermissions?: () => Promise<{
     granted?: boolean;
-    hasContactsPermission?: boolean;
     hasPhonePermissions?: boolean;
     canAskAgain?: boolean;
   }>;
@@ -87,6 +81,7 @@ const VALID_DIRECTIONS: ReadonlyArray<CallDirection> = [
   'incoming',
   'outgoing',
   'missed',
+  'manual',
 ];
 
 function parseCompletedCalls(rawJson: string): CompletedVendorCall[] {
@@ -168,7 +163,6 @@ export const CallerIdBridge = {
           isCallScreeningRoleSupported: isRoleSupported,
           isIgnoringBatteryOptimizations:
             status.isIgnoringBatteryOptimizations !== false,
-          hasContactsPermission: Boolean(status.hasContactsPermission),
           hasCallScreeningRole: Boolean(status.hasCallScreeningRole),
           hasOverlayPermission: Boolean(status.hasOverlayPermission),
           hasPhonePermissions: Boolean(status.hasPhonePermissions),
@@ -187,7 +181,6 @@ export const CallerIdBridge = {
         return {
           ...DEFAULT_CALLER_ID_STATUS,
           platform: 'ios',
-          hasContactsPermission: true,
           hasPhonePermissions: true,
         };
       }
@@ -197,7 +190,6 @@ export const CallerIdBridge = {
           ...DEFAULT_CALLER_ID_STATUS,
           platform: 'ios',
           isSupported: true,
-          hasContactsPermission: true,
           hasPhonePermissions: true,
           callDirectoryEnabled: Boolean(status.callDirectoryEnabled),
         };
@@ -205,7 +197,6 @@ export const CallerIdBridge = {
         return {
           ...DEFAULT_CALLER_ID_STATUS,
           platform: 'ios',
-          hasContactsPermission: true,
           hasPhonePermissions: true,
         };
       }
@@ -219,7 +210,6 @@ export const CallerIdBridge = {
     if (Platform.OS !== 'android' || !mod?.requestRuntimePermissions) {
       return {
         granted: false,
-        hasContactsPermission: false,
         hasPhonePermissions: false,
         canAskAgain: true,
       };
@@ -228,14 +218,12 @@ export const CallerIdBridge = {
       const res = await mod.requestRuntimePermissions();
       return {
         granted: Boolean(res.granted),
-        hasContactsPermission: Boolean(res.hasContactsPermission),
         hasPhonePermissions: Boolean(res.hasPhonePermissions),
         canAskAgain: res.canAskAgain !== false,
       };
     } catch {
       return {
         granted: false,
-        hasContactsPermission: false,
         hasPhonePermissions: false,
         canAskAgain: true,
       };
@@ -342,8 +330,7 @@ export const CallerIdBridge = {
         try {
           let payload = explicitEntries;
           if (!payload) {
-            const contactIndex = await getDeviceContactIndex().catch(() => null);
-            payload = await vendorRepo.getCallerDirectoryEntries(contactIndex);
+            payload = await vendorRepo.getCallerDirectoryEntries();
           }
           if (epoch !== directoryEpoch) {
             lastResult = false;

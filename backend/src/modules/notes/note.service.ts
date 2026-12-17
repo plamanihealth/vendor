@@ -108,6 +108,17 @@ export class NoteService {
         }
 
         const notedAt = new Date(mutation.payload.notedAt);
+        const hasFollowUpAtField = mutation.payload.followUpAt !== undefined;
+        const resolvedFollowUpAt = hasFollowUpAtField
+          ? mutation.payload.followUpAt
+            ? new Date(mutation.payload.followUpAt)
+            : null
+          : (existing?.followUpAt ?? null);
+        const resolvedFollowUpStatus =
+          resolvedFollowUpAt === null
+            ? null
+            : mutation.payload.followUpStatus ??
+              (hasFollowUpAtField ? 'PENDING' : existing?.followUpStatus ?? 'PENDING');
 
         if (existing) {
           await noteRepository.updateNote(
@@ -117,6 +128,8 @@ export class NoteService {
               callLogId: resolvedCallLogId,
               content: mutation.payload.content,
               notedAt,
+              followUpAt: resolvedFollowUpAt,
+              followUpStatus: resolvedFollowUpStatus,
               deletedAt: null,
               updatedAt: clientUpdatedAt,
             },
@@ -131,6 +144,8 @@ export class NoteService {
               callLogId: resolvedCallLogId,
               content: mutation.payload.content,
               notedAt,
+              followUpAt: resolvedFollowUpAt,
+              followUpStatus: resolvedFollowUpStatus,
               createdAt: clientUpdatedAt,
               updatedAt: clientUpdatedAt,
             },

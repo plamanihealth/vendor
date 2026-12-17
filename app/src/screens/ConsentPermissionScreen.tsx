@@ -2,6 +2,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import React, { useCallback } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ScreenWrapper } from '../components/layout/ScreenWrapper';
 import { AppButton } from '../components/ui/AppButton';
@@ -22,26 +23,30 @@ interface PermissionItem {
 
 const PERMISSION_ITEMS: readonly PermissionItem[] = [
   {
-    id: 'caller-id',
+    id: 'phone-call-log',
     icon: 'call',
-    title: 'Caller Identification',
-    description: 'Identify vendor calls and log call history instantly.',
+    title: 'Phone & Call Logs',
+    description:
+      'Detects calls and logs call history for your saved Plamani contacts.',
   },
   {
-    id: 'vendor-directory',
-    icon: 'contacts',
-    title: 'Vendor Directory',
-    description: 'Sync and manage your trusted B2B contacts securely.',
-  },
-  {
-    id: 'app-security',
+    id: 'caller-id-role',
     icon: 'verified-user',
-    title: 'App Security',
-    description: 'Keep your account secure and ensure smooth performance.',
+    title: 'Caller ID & Spam App',
+    description:
+      'Identifies your saved callers instantly, even when the app is closed.',
+  },
+  {
+    id: 'overlay-popup',
+    icon: 'layers',
+    title: 'Display Over Other Apps',
+    description:
+      'Shows a floating caller card with tags and your latest note during calls.',
   },
 ];
 
 export const ConsentPermissionScreen: React.FC<Props> = ({ navigation }) => {
+  const insets = useSafeAreaInsets();
   const handleProceed = useCallback(() => {
     navigation.replace('WelcomeAuth');
   }, [navigation]);
@@ -55,18 +60,21 @@ export const ConsentPermissionScreen: React.FC<Props> = ({ navigation }) => {
   } = useConsentController(handleProceed);
 
   return (
-    <ScreenWrapper backgroundColor={theme.colors.surfaceCard}>
+    <ScreenWrapper backgroundColor={theme.colors.surfaceCard} edges={['top']}>
       <ScrollView
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(theme.spacing.spaceXl, insets.bottom + theme.spacing.spaceLg) },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.topSection}>
           <View style={styles.heroHeader}>
             <PlamaniLogo size={80} style={styles.logo} />
-            <Text style={styles.headline}>Your Data, Your Control</Text>
+            <Text style={styles.headline}>Smart Caller ID &amp; Call Logs</Text>
             <Text style={styles.intro}>
-              To help you identify vendor calls and manage your B2B directory
-              seamlessly, Plamani needs a few permissions.
+              Grant these permissions to identify your business callers and log
+              call history:
             </Text>
           </View>
 
@@ -105,7 +113,7 @@ export const ConsentPermissionScreen: React.FC<Props> = ({ navigation }) => {
 
           <InfoBanner
             iconName="lock"
-            message="Enterprise 256-bit encryption. Your data is strictly proprietary and never sold."
+            message="Private by design—only the contacts you save in Plamani are matched."
             style={styles.encryptionBanner}
           />
         </View>

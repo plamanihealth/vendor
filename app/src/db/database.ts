@@ -37,7 +37,6 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       name TEXT NOT NULL,
       company_name TEXT,
       memory_tag TEXT,
-      category TEXT,
       phone_raw TEXT NOT NULL,
       phone_e164 TEXT NOT NULL,
       phone_int64 INTEGER NOT NULL,
@@ -88,6 +87,8 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       call_log_id TEXT,
       content TEXT NOT NULL,
       noted_at TEXT NOT NULL,
+      follow_up_at TEXT,
+      follow_up_status TEXT,
       sync_status TEXT NOT NULL DEFAULT 'SYNCED',
       deleted_at TEXT,
       created_at TEXT NOT NULL,
@@ -98,6 +99,8 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       ON vendor_notes(call_log_id, noted_at ASC);
     CREATE INDEX IF NOT EXISTS idx_vendor_notes_vendor
       ON vendor_notes(vendor_id, noted_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_vendor_notes_followup
+      ON vendor_notes(user_id, deleted_at, follow_up_status, follow_up_at);
 
     CREATE TABLE IF NOT EXISTS sync_outbox (
       id TEXT PRIMARY KEY NOT NULL,
@@ -144,6 +147,26 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       await db.execAsync(item.sql);
     }
   }
+
+  const noteColumns = await db.getAllAsync<{ name: string }>(
+    'PRAGMA table_info(vendor_notes)'
+  );
+  const existingNoteCols = new Set(noteColumns.map((col) => col.name));
+  const noteAlterStatements: Array<{ column: string; sql: string }> = [
+    { column: 'follow_up_at', sql: 'ALTER TABLE vendor_notes ADD COLUMN follow_up_at TEXT;' },
+    {
+      column: 'follow_up_status',
+      sql: 'ALTER TABLE vendor_notes ADD COLUMN follow_up_status TEXT;',
+    },
+  ];
+  for (const item of noteAlterStatements) {
+    if (!existingNoteCols.has(item.column)) {
+      await db.execAsync(item.sql);
+    }
+  }
+  await db.execAsync(
+    'CREATE INDEX IF NOT EXISTS idx_vendor_notes_followup ON vendor_notes(user_id, deleted_at, follow_up_status, follow_up_at);'
+  );
 
   // Lightweight SQLite cleanup step to sanitize existing local rows containing dummy artifacts
   await db.execAsync(`

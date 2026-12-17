@@ -7,6 +7,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -24,7 +25,7 @@ const vendorFormSchema = z.object({
   name: z
     .string()
     .trim()
-    .min(2, 'Enter vendor name (at least 2 characters)'),
+    .min(2, 'Enter contact name (at least 2 characters)'),
   phone: z
     .string()
     .trim()
@@ -79,7 +80,13 @@ export const AddVendorDialog: React.FC<AddVendorDialogProps> = React.memo(
       } else {
         reset({ name: '', phone: '', memoryTag: '' });
       }
-    }, [initialValues?.memoryTag, initialValues?.name, initialValues?.phone, reset, visible]);
+    }, [
+      initialValues?.memoryTag,
+      initialValues?.name,
+      initialValues?.phone,
+      reset,
+      visible,
+    ]);
 
     const onSubmit = async (values: VendorFormValues): Promise<void> => {
       const normalized = normalizePhoneNumber(values.phone);
@@ -132,7 +139,7 @@ export const AddVendorDialog: React.FC<AddVendorDialogProps> = React.memo(
           <View style={styles.card}>
             <View style={styles.header}>
               <Text style={styles.title}>
-                {isEdit ? 'Edit Vendor' : 'Add New Vendor'}
+                {isEdit ? 'Edit Contact' : 'Add New Contact'}
               </Text>
               <Pressable
                 accessibilityRole="button"
@@ -144,72 +151,78 @@ export const AddVendorDialog: React.FC<AddVendorDialogProps> = React.memo(
               </Pressable>
             </View>
 
-            <View style={styles.form}>
-              <Controller
-                control={control}
-                name="name"
-                render={({ field: { onChange, onBlur, value } }) => (
-                  <AppInput
-                    label="Vendor Name"
-                    required
-                    placeholder="e.g., Goel CNC Works"
-                    value={value}
-                    onChangeText={onChange}
-                    onBlur={onBlur}
-                    errorText={errors.name?.message}
-                    autoCapitalize="words"
-                  />
-                )}
-              />
-
-              <Controller
-                control={control}
-                name="phone"
-                render={({ field: { onChange, onBlur, value } }) => (
-                  <AppInput
-                    label="Phone Number"
-                    required
-                    placeholder="+91 98765 43210"
-                    value={value}
-                    onChangeText={onChange}
-                    onBlur={onBlur}
-                    errorText={errors.phone?.message}
-                    keyboardType="phone-pad"
-                  />
-                )}
-              />
-
-              <Controller
-                control={control}
-                name="memoryTag"
-                render={({ field: { onChange, onBlur, value } }) => (
-                  <AppInput
-                    label="Memory Tag (Private to you)"
-                    helperText="Add a custom name so you never confuse similar vendors."
-                    placeholder="e.g., Noida - cnc"
-                    value={value ?? ''}
-                    onChangeText={onChange}
-                    onBlur={onBlur}
-                  />
-                )}
-              />
-
-              <View style={styles.actions}>
-                <AppButton
-                  label="Cancel"
-                  variant="ghost"
-                  onPress={onClose}
-                  height={44}
+            <ScrollView
+              bounces={false}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <View style={styles.form}>
+                <Controller
+                  control={control}
+                  name="name"
+                  render={({ field: { onChange, onBlur, value } }) => (
+                    <AppInput
+                      label="Contact Name"
+                      required
+                      placeholder="e.g., Rahul Sharma or Apex Supplies"
+                      value={value}
+                      onChangeText={onChange}
+                      onBlur={onBlur}
+                      errorText={errors.name?.message}
+                      autoCapitalize="words"
+                    />
+                  )}
                 />
-                <AppButton
-                  label={isEdit ? 'Update Vendor' : 'Save Vendor'}
-                  variant="primary"
-                  loading={isSubmitting}
-                  onPress={handleSubmit(onSubmit)}
-                  height={44}
+
+                <Controller
+                  control={control}
+                  name="phone"
+                  render={({ field: { onChange, onBlur, value } }) => (
+                    <AppInput
+                      label="Phone Number"
+                      required
+                      placeholder="+91 98765 43210"
+                      value={value}
+                      onChangeText={onChange}
+                      onBlur={onBlur}
+                      errorText={errors.phone?.message}
+                      keyboardType="phone-pad"
+                    />
+                  )}
                 />
+
+                <Controller
+                  control={control}
+                  name="memoryTag"
+                  render={({ field: { onChange, onBlur, value } }) => (
+                    <AppInput
+                      label="Memory Tag (Private to you)"
+                      helperText="Add a quick tag so you always remember who this contact is."
+                      placeholder="e.g., VIP client, Tuesday delivery"
+                      value={value ?? ''}
+                      onChangeText={onChange}
+                      onBlur={onBlur}
+                    />
+                  )}
+                />
+
+                <View style={styles.actions}>
+                  <AppButton
+                    label="Cancel"
+                    variant="ghost"
+                    onPress={onClose}
+                    height={44}
+                  />
+                  <AppButton
+                    label={isEdit ? 'Update Contact' : 'Save Contact'}
+                    variant="primary"
+                    loading={isSubmitting}
+                    onPress={handleSubmit(onSubmit)}
+                    height={44}
+                  />
+                </View>
               </View>
-            </View>
+            </ScrollView>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -229,6 +242,7 @@ const styles = StyleSheet.create({
   card: {
     width: '100%',
     maxWidth: 420,
+    maxHeight: '90%',
     alignSelf: 'center',
     backgroundColor: theme.colors.surfaceCard,
     borderRadius: theme.radii.lg,

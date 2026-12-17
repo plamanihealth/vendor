@@ -22,6 +22,7 @@ const DIRECTION_ICON_MAP: Record<CallDirection, keyof typeof MaterialIcons.glyph
   incoming: 'call-received',
   missed: 'call-missed',
   outgoing: 'call-made',
+  manual: 'edit-note',
 };
 
 export const VendorRowCard: React.FC<VendorRowCardProps> = React.memo(

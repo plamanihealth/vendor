@@ -107,8 +107,11 @@ export function formatExactTimeLabel(isoString?: string, fallback?: string): str
  */
 export function formatDurationLabel(
   durationSeconds: number,
-  direction: 'incoming' | 'outgoing' | 'missed'
+  direction: 'incoming' | 'outgoing' | 'missed' | 'manual'
 ): string {
+  if (direction === 'manual') {
+    return '';
+  }
   if (direction === 'missed' && durationSeconds <= 0) {
     return 'Missed';
   }
@@ -121,4 +124,49 @@ export function formatDurationLabel(
     return `${secs}s`;
   }
   return `${mins}m ${secs}s`;
+}
+
+/**
+ * Formats a follow-up ISO timestamp cleanly as e.g. "Today, 4:30 PM",
+ * "Tomorrow, 10:00 AM", or "19 Dec, 10:00 AM".
+ */
+export function formatFollowUpDateTime(isoString: string): string {
+  const target = new Date(isoString);
+  if (Number.isNaN(target.getTime())) {
+    return '';
+  }
+
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfTarget = new Date(
+    target.getFullYear(),
+    target.getMonth(),
+    target.getDate()
+  ).getTime();
+  const dayDiff = Math.round((startOfTarget - startOfToday) / 86_400_000);
+  const timePart = formatCurrentTimeLabel(target);
+
+  if (dayDiff === 0) {
+    return `Today, ${timePart}`;
+  }
+  if (dayDiff === 1) {
+    return `Tomorrow, ${timePart}`;
+  }
+  if (dayDiff === -1) {
+    return `Yesterday, ${timePart}`;
+  }
+
+  const datePart = target.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+  });
+  return `${datePart}, ${timePart}`;
+}
+
+export function isFollowUpOverdue(isoString: string): boolean {
+  const ts = new Date(isoString).getTime();
+  if (Number.isNaN(ts)) {
+    return false;
+  }
+  return ts < Date.now();
 }

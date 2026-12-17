@@ -53,7 +53,7 @@ export function useConsentController(onProceed: () => void): ConsentControllerRe
         setPermissionError({
           message:
             outcome.errorMessage ??
-            'Contacts & Phone permissions are required to identify incoming vendor calls and sync your B2B directory.',
+            'Phone & Call Log permissions are required to identify incoming calls and log call history.',
           canAskAgain: outcome.canAskAgain,
         });
         return;
@@ -64,7 +64,7 @@ export function useConsentController(onProceed: () => void): ConsentControllerRe
     } catch {
       setPermissionError({
         message:
-          'Unable to verify Contacts & Phone permissions. Please grant permissions to continue.',
+          'Unable to verify Phone & Call Log permissions. Please grant permissions to continue.',
         canAskAgain: true,
       });
     } finally {
@@ -78,7 +78,7 @@ export function useConsentController(onProceed: () => void): ConsentControllerRe
     } catch {
       Alert.alert(
         'Open Settings',
-        'Please enable Contacts, Phone, and Call Log permissions for Plamani in your device settings.'
+        'Please enable Phone, Call Logs, and Display over other apps permissions for Plamani in your device settings.'
       );
     }
   }, []);
@@ -91,13 +91,13 @@ export function useConsentController(onProceed: () => void): ConsentControllerRe
       if (topic === 'privacy') {
         Alert.alert(
           'Plamani Privacy Policy',
-          'Your B2B vendor contacts, memory tags, and call notes stay strictly private to your organization and are protected with 256-bit encryption.'
+          'Your saved business contacts, notes, and follow-ups stay private to your account and are protected with 256-bit encryption.'
         );
         return;
       }
       Alert.alert(
         'How Plamani Handles Data',
-        'Contacts and phone permissions are used solely to identify incoming vendor calls and keep your vendor directory synced across devices.'
+        'Phone and Call Log permissions are used solely to show Caller ID popups and log calls matching contacts you save inside Plamani. We never access your phone address book.'
       );
     });
   }, []);
@@ -180,13 +180,13 @@ export function useWelcomeAuthController(): WelcomeAuthControllerResult {
       if (section === 'terms') {
         Alert.alert(
           'Terms of Service',
-          'Plamani Enterprise B2B Directory terms apply to authorized workspace accounts.'
+          'Plamani Business Contacts terms apply to authorized accounts.'
         );
         return;
       }
       Alert.alert(
         'Privacy Policy',
-        'Plamani uses enterprise-grade 256-bit AES encryption. Your vendor list is never sold or shared.'
+        'Plamani uses 256-bit AES encryption. Your contact list is never sold or shared.'
       );
     });
   }, []);

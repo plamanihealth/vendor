@@ -7,7 +7,7 @@ import {
   uuidSchema,
 } from '../../common/schemas/sync.schema';
 
-export const callDirectionSchema = z.enum(['INCOMING', 'OUTGOING', 'MISSED']);
+export const callDirectionSchema = z.enum(['INCOMING', 'OUTGOING', 'MISSED', 'MANUAL']);
 
 export const callLogPayloadSchema = z.object({
   vendorId: uuidSchema,

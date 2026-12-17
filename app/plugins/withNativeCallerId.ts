@@ -41,7 +41,7 @@ const OVERLAY_LAYOUT_XML = `<?xml version="1.0" encoding="utf-8"?>
             android:paddingTop="4dp"
             android:paddingEnd="10dp"
             android:paddingBottom="4dp"
-            android:text="PLAMANI VENDOR"
+            android:text="PLAMANI"
             android:textColor="#0F4C81"
             android:textSize="11sp"
             android:textStyle="bold" />
@@ -169,7 +169,6 @@ data class MatchedVendor(
     val id: String,
     val name: String,
     val company: String,
-    val category: String,
     val location: String,
     val memoryTag: String,
     val lastNoteSnippet: String,
@@ -319,9 +318,8 @@ object CallerIdOverlayManager {
                         val phoneDisplay = optCleanString(obj, "phoneDisplay").ifBlank { rawNumber }
                         return MatchedVendor(
                             id = optCleanString(obj, "id"),
-                            name = fallbackName.ifBlank { "Vendor" },
+                            name = fallbackName.ifBlank { "Contact" },
                             company = optCleanString(obj, "company"),
-                            category = optCleanString(obj, "category"),
                             location = optCleanString(obj, "location"),
                             memoryTag = optCleanString(obj, "memoryTag"),
                             lastNoteSnippet = optCleanString(obj, "lastNoteSnippet"),
@@ -348,8 +346,8 @@ object CallerIdOverlayManager {
                 )
                 val cursor = db.rawQuery(
                     """
-                    SELECT v.id, v.name, v.company_name, v.category, v.location, v.memory_tag, v.last_note_snippet, v.phone_raw, v.phone_int64,
-                           v.owner_name, v.owner_company_name, v.owner_services_json
+                    SELECT v.id, v.name, v.company_name, v.location, v.memory_tag, v.last_note_snippet, v.phone_raw, v.phone_int64,
+                           v.owner_name, v.owner_company_name
                     FROM vendors v
                     WHERE v.deleted_at IS NULL
                       AND (
@@ -362,23 +360,20 @@ object CallerIdOverlayManager {
                 )
                 cursor.use { c ->
                     if (c.moveToFirst()) {
-                        val int64Val = c.getString(8) ?: normalizedInt64
-                        val ownerName = c.getString(9)?.trim() ?: ""
-                        val ownerCompany = c.getString(10)?.trim() ?: ""
-                        val ownerServicesText = parseServicesJsonAsString(c.getString(11))
-                        val vendorName = c.getString(1)?.trim().orEmpty().ifEmpty { ownerName }.ifEmpty { "Vendor" }
+                        val int64Val = c.getString(7) ?: normalizedInt64
+                        val ownerName = c.getString(8)?.trim() ?: ""
+                        val ownerCompany = c.getString(9)?.trim() ?: ""
+                        val vendorName = c.getString(1)?.trim().orEmpty().ifEmpty { ownerName }.ifEmpty { "Contact" }
                         val vendorCompany = c.getString(2)?.trim().orEmpty().ifEmpty { ownerCompany }
-                        val vendorCategory = c.getString(3)?.trim().orEmpty().ifEmpty { ownerServicesText }
                         return MatchedVendor(
                             id = c.getString(0) ?: "",
                             name = vendorName,
                             company = vendorCompany,
-                            category = vendorCategory,
-                            location = c.getString(4) ?: "",
-                            memoryTag = c.getString(5) ?: "",
-                            lastNoteSnippet = c.getString(6) ?: "",
+                            location = c.getString(3) ?: "",
+                            memoryTag = c.getString(4) ?: "",
+                            lastNoteSnippet = c.getString(5) ?: "",
                             lastCallSummary = "",
-                            phoneDisplay = c.getString(7) ?: rawNumber,
+                            phoneDisplay = c.getString(6) ?: rawNumber,
                             phoneInt64 = int64Val,
                             last10Digits = extractLast10Digits(int64Val)
                         )
@@ -584,7 +579,7 @@ object CallerIdOverlayManager {
                     "Caller ID Alerts",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Displays vendor identity during incoming and outgoing calls."
+                    description = "Displays contact identity during incoming and outgoing calls."
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                     enableVibration(false)
                     setSound(null, null)
@@ -638,7 +633,7 @@ object CallerIdOverlayManager {
         )
 
         val callTypeLabel = if (direction == "outgoing") "Outgoing Call" else "Incoming Call"
-        val subtitleParts = listOf(vendor.company, vendor.category, vendor.location, vendor.memoryTag)
+        val subtitleParts = listOf(vendor.company, vendor.location, vendor.memoryTag)
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.equals(vendor.name, ignoreCase = true) }
             .distinct()
@@ -1085,7 +1080,7 @@ object CallerIdOverlayManager {
         return when {
             parts.size >= 2 -> "${'$'}{parts[0].first().uppercaseChar()}${'$'}{parts[1].first().uppercaseChar()}"
             parts.size == 1 -> parts[0].take(2).uppercase(Locale.US)
-            else -> "VN"
+            else -> "CT"
         }
     }
 
@@ -1296,7 +1291,7 @@ object CallerIdOverlayManager {
         }
         infoColumn.addView(nameView)
 
-        val subtitleParts = listOf(vendor.company, vendor.location, vendor.category, vendor.memoryTag)
+        val subtitleParts = listOf(vendor.company, vendor.location, vendor.memoryTag)
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.equals(vendor.name, ignoreCase = true) }
             .distinct()
@@ -1499,28 +1494,6 @@ class CallStateReceiver : BroadcastReceiver() {
         val action = intent.action ?: return
         val appContext = context.applicationContext
 
-        if (action == Intent.ACTION_NEW_OUTGOING_CALL) {
-            val outgoingNumber = intent.getStringExtra(Intent.EXTRA_PHONE_NUMBER) ?: return
-            CallerIdOverlayManager.notePendingOutgoingDial(outgoingNumber)
-            val pendingResult = goAsync()
-            CallerIdOverlayManager.ioExecutor.execute {
-                try {
-                    val vendor = CallerIdOverlayManager.findMatchedVendor(appContext, outgoingNumber)
-                    if (vendor != null) {
-                        CallerIdOverlayManager.onCallStarted(
-                            appContext,
-                            vendor,
-                            direction = "outgoing",
-                            alreadyOffhook = false
-                        )
-                    }
-                } finally {
-                    pendingResult.finish()
-                }
-            }
-            return
-        }
-
         if (action == TelephonyManager.ACTION_PHONE_STATE_CHANGED) {
             val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
             val extraNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
@@ -1720,7 +1693,6 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
 
         private const val REQ_CALL_SCREENING_ROLE = 4101
         private const val REQ_OVERLAY_PERMISSION = 4102
-        private const val REQ_CALL_PHONE = 4103
         private const val REQ_PHONE_PERMISSIONS = 4104
         private const val REQ_RUNTIME_PERMISSIONS = 4105
     }
@@ -1779,29 +1751,15 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
     }
 
     private fun getRequiredPhonePermissionNames(): Array<String> {
-        return if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            arrayOf(
-                Manifest.permission.READ_PHONE_STATE,
-                Manifest.permission.READ_CALL_LOG,
-                Manifest.permission.PROCESS_OUTGOING_CALLS
-            )
-        } else {
-            arrayOf(
-                Manifest.permission.READ_PHONE_STATE,
-                Manifest.permission.READ_CALL_LOG
-            )
-        }
+        return arrayOf(
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG
+        )
     }
 
     private fun hasRequiredPhonePermissions(): Boolean {
         return hasPermission(Manifest.permission.READ_PHONE_STATE) &&
-            hasPermission(Manifest.permission.READ_CALL_LOG) &&
-            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ||
-                hasPermission(Manifest.permission.PROCESS_OUTGOING_CALLS))
-    }
-
-    private fun hasContactsPermission(): Boolean {
-        return hasPermission(Manifest.permission.READ_CONTACTS)
+            hasPermission(Manifest.permission.READ_CALL_LOG)
     }
 
     private fun isIgnoringBatteryOptimizations(): Boolean {
@@ -1882,7 +1840,6 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
             putInt("apiLevel", Build.VERSION.SDK_INT)
             putBoolean("isCallScreeningRoleSupported", isCallScreeningRoleSupported())
             putBoolean("isIgnoringBatteryOptimizations", isIgnoringBatteryOptimizations())
-            putBoolean("hasContactsPermission", hasContactsPermission())
             putBoolean("hasPhonePermissions", hasRequiredPhonePermissions())
             putBoolean("hasCallScreeningRole", isCallScreeningRoleHeld())
             putBoolean("hasOverlayPermission", Settings.canDrawOverlays(reactApplicationContext))
@@ -1893,10 +1850,7 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun requestRuntimePermissions(promise: Promise) {
-        val requiredPermissions = arrayOf(
-            Manifest.permission.READ_CONTACTS,
-            *getRequiredPhonePermissionNames()
-        )
+        val requiredPermissions = getRequiredPhonePermissionNames()
         val allToRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             arrayOf(*requiredPermissions, Manifest.permission.POST_NOTIFICATIONS)
         } else {
@@ -1907,11 +1861,9 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
             requestCode = REQ_RUNTIME_PERMISSIONS,
             requiredPermissions = requiredPermissions
         ) { _, canAskAgain ->
-            val contactsOk = hasContactsPermission()
             val phoneOk = hasRequiredPhonePermissions()
             val result = Arguments.createMap().apply {
-                putBoolean("granted", contactsOk && phoneOk)
-                putBoolean("hasContactsPermission", contactsOk)
+                putBoolean("granted", phoneOk)
                 putBoolean("hasPhonePermissions", phoneOk)
                 putBoolean("canAskAgain", canAskAgain)
             }
@@ -2067,28 +2019,8 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
         }
 
         CallerIdOverlayManager.notePendingOutgoingDial(trimmed)
-
-        if (hasPermission(Manifest.permission.CALL_PHONE)) {
-            val started = launchDialIntent(Intent.ACTION_CALL, trimmed)
-            if (!started) {
-                launchDialIntent(Intent.ACTION_DIAL, trimmed)
-            }
-            promise.resolve(started)
-            return
-        }
-
-        requestPermissionsUnified(arrayOf(Manifest.permission.CALL_PHONE), REQ_CALL_PHONE) { granted, _ ->
-            if (granted) {
-                val started = launchDialIntent(Intent.ACTION_CALL, trimmed)
-                if (!started) {
-                    launchDialIntent(Intent.ACTION_DIAL, trimmed)
-                }
-                promise.resolve(started)
-            } else {
-                launchDialIntent(Intent.ACTION_DIAL, trimmed)
-                promise.resolve(false)
-            }
-        }
+        val started = launchDialIntent(Intent.ACTION_DIAL, trimmed)
+        promise.resolve(started)
     }
 }
 `;
@@ -2458,23 +2390,11 @@ const withAndroidCallerId: ConfigPlugin = (config) => {
     const manifest = mod.modResults;
     AndroidConfig.Permissions.ensurePermission(
       manifest,
-      'android.permission.CALL_PHONE'
-    );
-    AndroidConfig.Permissions.ensurePermission(
-      manifest,
       'android.permission.READ_PHONE_STATE'
     );
     AndroidConfig.Permissions.ensurePermission(
       manifest,
       'android.permission.READ_CALL_LOG'
-    );
-    AndroidConfig.Permissions.ensurePermission(
-      manifest,
-      'android.permission.PROCESS_OUTGOING_CALLS'
-    );
-    AndroidConfig.Permissions.ensurePermission(
-      manifest,
-      'android.permission.READ_CONTACTS'
     );
     AndroidConfig.Permissions.ensurePermission(
       manifest,
@@ -2531,11 +2451,6 @@ const withAndroidCallerId: ConfigPlugin = (config) => {
               {
                 $: {
                   'android:name': 'android.intent.action.PHONE_STATE',
-                },
-              },
-              {
-                $: {
-                  'android:name': 'android.intent.action.NEW_OUTGOING_CALL',
                 },
               },
             ],

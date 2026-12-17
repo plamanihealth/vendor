@@ -1,4 +1,11 @@
-import type { CallDirection, CallLog, User, Vendor, VendorNote } from '@prisma/client';
+import type {
+  CallDirection,
+  CallLog,
+  FollowUpStatus,
+  User,
+  Vendor,
+  VendorNote,
+} from '@prisma/client';
 
 import { encodeCursor } from './cursor.util';
 
@@ -29,7 +36,6 @@ export interface SerializedVendor {
   name: string;
   companyName: string | null;
   memoryTag: string | null;
-  category: string | null;
   phoneRaw: string;
   phoneE164: string;
   phoneInt64: string;
@@ -46,6 +52,8 @@ export interface SerializedVendorNote {
   callLogId: string | null;
   content: string;
   notedAt: string;
+  followUpAt: string | null;
+  followUpStatus: FollowUpStatus | null;
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -93,7 +101,6 @@ export function serializeVendor(
     name: vendor.name,
     companyName: vendor.companyName,
     memoryTag: vendor.memoryTag,
-    category: vendor.category,
     phoneRaw: vendor.phoneRaw,
     phoneE164: vendor.phoneE164,
     phoneInt64: vendor.phoneInt64.toString(),
@@ -112,6 +119,8 @@ export function serializeVendorNote(note: VendorNote): SerializedVendorNote {
     callLogId: note.callLogId,
     content: note.content,
     notedAt: note.notedAt.toISOString(),
+    followUpAt: note.followUpAt ? note.followUpAt.toISOString() : null,
+    followUpStatus: note.followUpStatus ?? null,
     deletedAt: note.deletedAt ? note.deletedAt.toISOString() : null,
     createdAt: note.createdAt.toISOString(),
     updatedAt: note.updatedAt.toISOString(),

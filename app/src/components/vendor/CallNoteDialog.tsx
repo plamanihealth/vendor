@@ -1,4 +1,7 @@
 import { MaterialIcons } from '@expo/vector-icons';
+import DateTimePicker, {
+  type DateTimePickerChangeEvent,
+} from '@react-native-community/datetimepicker';
 import React, { useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -12,27 +15,111 @@ import {
 } from 'react-native';
 
 import { theme } from '../../theme/theme';
+import { formatFollowUpDateTime } from '../../utils/formatters';
 import { AppButton } from '../ui/AppButton';
 
 export interface CallNoteDialogProps {
   visible: boolean;
   mode: 'create' | 'edit';
   initialText: string;
+  initialFollowUpAt?: string | null;
   onClose: () => void;
-  onSave: (text: string) => void;
+  onSave: (text: string, followUpAt: string | null) => void;
+}
+
+function getDefaultPickerDate(initialIso: string | null): Date {
+  if (initialIso) {
+    const parsed = new Date(initialIso);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed;
+    }
+  }
+  const next = new Date();
+  next.setDate(next.getDate() + 1);
+  next.setHours(10, 0, 0, 0);
+  return next;
 }
 
 export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
-  ({ visible, mode, initialText, onClose, onSave }) => {
+  ({
+    visible,
+    mode,
+    initialText,
+    initialFollowUpAt = null,
+    onClose,
+    onSave,
+  }) => {
     const [text, setText] = useState(initialText);
+    const [followUpAt, setFollowUpAt] = useState<string | null>(initialFollowUpAt);
+    const [androidPickerStep, setAndroidPickerStep] = useState<'none' | 'date' | 'time'>('none');
+    const [iosPickerVisible, setIosPickerVisible] = useState(false);
+    const [pendingPickerDate, setPendingPickerDate] = useState<Date>(() =>
+      getDefaultPickerDate(initialFollowUpAt)
+    );
     const [errorText, setErrorText] = useState<string | null>(null);
 
     useEffect(() => {
       if (visible) {
         setText(initialText);
+        setFollowUpAt(initialFollowUpAt ?? null);
+        setAndroidPickerStep('none');
+        setIosPickerVisible(false);
+        setPendingPickerDate(getDefaultPickerDate(initialFollowUpAt ?? null));
         setErrorText(null);
       }
-    }, [initialText, visible]);
+    }, [initialFollowUpAt, initialText, visible]);
+
+    const handleOpenDirectPicker = (): void => {
+      const seed = getDefaultPickerDate(followUpAt);
+      setPendingPickerDate(seed);
+      if (Platform.OS === 'android') {
+        setAndroidPickerStep('date');
+      } else {
+        setIosPickerVisible((prev) => !prev);
+      }
+    };
+
+    const handleAndroidDateValueChange = (
+      _event: DateTimePickerChangeEvent,
+      selectedDate: Date
+    ): void => {
+      const next = new Date(pendingPickerDate);
+      next.setFullYear(
+        selectedDate.getFullYear(),
+        selectedDate.getMonth(),
+        selectedDate.getDate()
+      );
+      setPendingPickerDate(next);
+      setAndroidPickerStep('time');
+    };
+
+    const handleAndroidTimeValueChange = (
+      _event: DateTimePickerChangeEvent,
+      selectedTime: Date
+    ): void => {
+      setAndroidPickerStep('none');
+      const finalDate = new Date(pendingPickerDate);
+      finalDate.setHours(selectedTime.getHours(), selectedTime.getMinutes(), 0, 0);
+      setFollowUpAt(finalDate.toISOString());
+    };
+
+    const handleAndroidPickerDismiss = (): void => {
+      setAndroidPickerStep('none');
+    };
+
+    const handleIosValueChange = (
+      _event: DateTimePickerChangeEvent,
+      selected: Date
+    ): void => {
+      const normalized = new Date(selected);
+      normalized.setSeconds(0, 0);
+      setPendingPickerDate(normalized);
+      setFollowUpAt(normalized.toISOString());
+    };
+
+    const handleIosDismiss = (): void => {
+      setIosPickerVisible(false);
+    };
 
     const handleSubmit = (): void => {
       const trimmed = text.trim();
@@ -40,7 +127,7 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
         setErrorText('Please enter a note before saving.');
         return;
       }
-      onSave(trimmed);
+      onSave(trimmed, followUpAt);
     };
 
     return (
@@ -59,7 +146,7 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
           <View style={styles.card}>
             <View style={styles.header}>
               <Text style={styles.title}>
-                {mode === 'edit' ? 'Edit Call Note' : 'Add Call Note'}
+                {mode === 'edit' ? 'Edit Note' : 'Add Note'}
               </Text>
               <Pressable
                 accessibilityRole="button"
@@ -72,12 +159,12 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
             </View>
 
             <View style={styles.body}>
-              <Text style={styles.label}>Call Note</Text>
+              <Text style={styles.label}>Note</Text>
               <TextInput
                 autoFocus
                 multiline
                 numberOfLines={4}
-                placeholder="Add pricing quote, dispatch update, or follow-up..."
+                placeholder="Add pricing quote, meeting update, or follow-up..."
                 placeholderTextColor={theme.colors.textOutline}
                 style={[styles.input, Boolean(errorText) && styles.inputError]}
                 value={text}
@@ -89,6 +176,71 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
                 }}
               />
               {errorText ? <Text style={styles.errorText}>{errorText}</Text> : null}
+
+              <View style={styles.followUpRow}>
+                {followUpAt ? (
+                  <View style={styles.selectedChip}>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={handleOpenDirectPicker}
+                      style={styles.selectedChipContent}
+                    >
+                      <MaterialIcons
+                        name="event"
+                        size={14}
+                        color={theme.colors.actionBlue}
+                      />
+                      <Text style={styles.selectedChipText}>
+                        {formatFollowUpDateTime(followUpAt)}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Clear follow-up date"
+                      hitSlop={8}
+                      onPress={() => {
+                        setFollowUpAt(null);
+                        setIosPickerVisible(false);
+                      }}
+                    >
+                      <MaterialIcons
+                        name="close"
+                        size={14}
+                        color={theme.colors.actionBlue}
+                      />
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleOpenDirectPicker}
+                    style={({ pressed }) => [
+                      styles.addFollowUpChip,
+                      pressed && styles.addFollowUpChipPressed,
+                    ]}
+                  >
+                    <MaterialIcons
+                      name="add"
+                      size={15}
+                      color={theme.colors.actionBlue}
+                    />
+                    <Text style={styles.addFollowUpText}>Follow-up date</Text>
+                  </Pressable>
+                )}
+              </View>
+
+              {Platform.OS === 'ios' && iosPickerVisible ? (
+                <View style={styles.iosPickerWrap}>
+                  <DateTimePicker
+                    value={pendingPickerDate}
+                    mode="datetime"
+                    display="spinner"
+                    minimumDate={new Date()}
+                    onValueChange={handleIosValueChange}
+                    onDismiss={handleIosDismiss}
+                  />
+                </View>
+              ) : null}
 
               <View style={styles.actions}>
                 <AppButton
@@ -106,6 +258,27 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
               </View>
             </View>
           </View>
+
+          {Platform.OS === 'android' && androidPickerStep === 'date' ? (
+            <DateTimePicker
+              value={pendingPickerDate}
+              mode="date"
+              display="default"
+              minimumDate={new Date()}
+              onValueChange={handleAndroidDateValueChange}
+              onDismiss={handleAndroidPickerDismiss}
+            />
+          ) : null}
+
+          {Platform.OS === 'android' && androidPickerStep === 'time' ? (
+            <DateTimePicker
+              value={pendingPickerDate}
+              mode="time"
+              display="default"
+              onValueChange={handleAndroidTimeValueChange}
+              onDismiss={handleAndroidPickerDismiss}
+            />
+          ) : null}
         </KeyboardAvoidingView>
       </Modal>
     );
@@ -179,6 +352,54 @@ const styles = StyleSheet.create({
     ...theme.typography.labelSm,
     color: theme.colors.dangerCritical,
     paddingHorizontal: theme.spacing.spaceXs,
+  },
+  followUpRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingTop: 2,
+  },
+  addFollowUpChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: theme.radii.full,
+    backgroundColor: theme.colors.actionBlueTint,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  addFollowUpChipPressed: {
+    backgroundColor: theme.colors.noteBubblePressed,
+  },
+  addFollowUpText: {
+    ...theme.typography.labelMd,
+    color: theme.colors.actionBlue,
+    fontWeight: '600',
+  },
+  selectedChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: theme.radii.full,
+    backgroundColor: theme.colors.actionBlueTint,
+    borderWidth: 1,
+    borderColor: theme.colors.actionBlue,
+  },
+  selectedChipContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  selectedChipText: {
+    ...theme.typography.labelMd,
+    color: theme.colors.actionBlue,
+    fontWeight: '600',
+  },
+  iosPickerWrap: {
+    marginTop: 4,
   },
   actions: {
     flexDirection: 'row',

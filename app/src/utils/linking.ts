@@ -47,16 +47,12 @@ export async function openPhoneCall(phone: string, label?: string): Promise<Link
     if (Platform.OS === 'android') {
       const status = await CallerIdBridge.getStatus();
       if (status.isSupported) {
-        const placedDirect = await CallerIdBridge.placeDirectCall(dialTarget);
+        await CallerIdBridge.placeDirectCall(dialTarget);
         return {
           ok: true,
-          message: placedDirect
-            ? label
-              ? `Calling ${label}...`
-              : `Calling ${normalized.display}...`
-            : label
-              ? `Dialing ${label}...`
-              : `Dialing ${normalized.display}...`,
+          message: label
+            ? `Dialing ${label}...`
+            : `Dialing ${normalized.display}...`,
         };
       }
     }
@@ -135,9 +131,6 @@ export function formatVendorShareMessage(vendor: Vendor): string {
   const detailParts: string[] = [];
   if (vendor.location?.trim()) {
     detailParts.push(vendor.location.trim());
-  }
-  if (vendor.category?.trim()) {
-    detailParts.push(vendor.category.trim());
   }
   if (vendor.services.length > 0) {
     detailParts.push(vendor.services.join(', '));

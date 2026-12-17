@@ -1,7 +1,7 @@
 import type { AvatarTone } from '../theme/theme';
 import type { SyncStatus } from './User';
 
-export type CallDirection = 'incoming' | 'outgoing' | 'missed';
+export type CallDirection = 'incoming' | 'outgoing' | 'missed' | 'manual';
 export type DateGroup = 'TODAY' | 'YESTERDAY' | 'EARLIER';
 
 export interface VendorOwnerProfile {
@@ -17,7 +17,6 @@ export interface Vendor {
   name: string;
   company: string;
   memoryTag: string;
-  category?: string;
   services: string[];
   phone: string;
   phoneE164?: string;
@@ -45,7 +44,6 @@ export interface CreateVendorInput {
   phone: string;
   memoryTag?: string;
   company?: string;
-  category?: string;
   services?: string[];
 }
 

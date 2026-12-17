@@ -3,16 +3,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 
 import type { PopoverAnchorRect } from '../components/PopoverMenu';
-import type { LogCallFormResult } from '../components/vendor/LogCallDialog';
-import type { CallLogEntry } from '../models/CallLog';
+import type { CallLogEntry, CallLogNote } from '../models/CallLog';
 import type { DateGroup, UpdateVendorInput, Vendor } from '../models/Vendor';
 import { useVendorStore } from '../store/useVendorStore';
 import { SyncManager } from '../sync/SyncManager';
 import {
-  type DeviceContactDetails,
-  findMatchingDeviceContactForVendor,
-  mergeDeviceContactWithVendor,
   type MergedVendorProfile,
+  mergeVendorWithOwnerProfile,
 } from '../utils/contactMerge';
 import {
   copyTextToClipboard,
@@ -32,19 +29,33 @@ export interface GroupedCallLogs {
 export interface NoteDialogState {
   visible: boolean;
   mode: 'create' | 'edit';
-  logId: string;
+  logId: string | null;
   noteId?: string;
   initialText: string;
+  initialFollowUpAt?: string | null;
 }
 
 export interface NoteOptionsTarget {
-  logId: string;
-  noteId: string;
-  text: string;
+  note: CallLogNote;
   anchorRect: PopoverAnchorRect;
 }
 
-const GROUP_ORDER: readonly DateGroup[] = ['TODAY', 'YESTERDAY', 'EARLIER'];
+const DESCENDING_GROUP_ORDER: readonly DateGroup[] = [
+  'TODAY',
+  'YESTERDAY',
+  'EARLIER',
+];
+
+function sortNotesNewestFirst(notes: CallLogNote[]): CallLogNote[] {
+  if (notes.length <= 1) {
+    return notes;
+  }
+  return notes.slice().sort((a, b) => {
+    const aMs = a.notedAt ? new Date(a.notedAt).getTime() : 0;
+    const bMs = b.notedAt ? new Date(b.notedAt).getTime() : 0;
+    return (Number.isNaN(bMs) ? 0 : bMs) - (Number.isNaN(aMs) ? 0 : aMs);
+  });
+}
 
 export interface VendorControllerResult {
   vendor: MergedVendorProfile | undefined;
@@ -54,7 +65,6 @@ export interface VendorControllerResult {
   hasCallLogs: boolean;
   hasChatLogs: boolean;
   isEditVendorVisible: boolean;
-  isLogCallVisible: boolean;
   isClearDialogVisible: boolean;
   noteDialogState: NoteDialogState | null;
   noteOptionsTarget: NoteOptionsTarget | null;
@@ -62,24 +72,17 @@ export interface VendorControllerResult {
   setHistoryFilter: (filter: HistoryFilter) => void;
   openEditVendor: () => void;
   closeEditVendor: () => void;
-  openLogCallDialog: () => void;
-  closeLogCallDialog: () => void;
-  handleSaveLoggedCall: (result: LogCallFormResult) => Promise<void>;
   handleUpdateVendor: (input: UpdateVendorInput) => Promise<void>;
   handleDeleteVendor: (onDeleted: () => void) => void;
-  openAddNoteDialog: (logId: string) => void;
-  openNoteOptions: (
-    logId: string,
-    noteId: string,
-    currentText: string,
-    anchorRect: PopoverAnchorRect
-  ) => void;
+  openAddNoteDialog: (logId: string | null) => void;
+  openNoteOptions: (note: CallLogNote, anchorRect: PopoverAnchorRect) => void;
   closeNoteOptions: () => void;
   handleChooseCopyNote: () => void;
+  handleChooseMarkDone: () => Promise<void>;
   handleChooseEditNote: () => void;
   handleChooseDeleteNote: () => void;
   closeNoteDialog: () => void;
-  handleSaveNote: (text: string) => void;
+  handleSaveNote: (text: string, followUpAt: string | null) => void;
   openClearHistoryDialog: () => void;
   closeClearHistoryDialog: () => void;
   handleClearCallLogsOnly: () => Promise<void>;
@@ -98,21 +101,20 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     (state) => state.clearVendorEmptyCallLogs
   );
   const clearVendorCallLogs = useVendorStore((state) => state.clearVendorCallLogs);
-  const recordVendorCall = useVendorStore((state) => state.recordVendorCall);
   const addCallNote = useVendorStore((state) => state.addCallNote);
+  const addManualNoteEntry = useVendorStore((state) => state.addManualNoteEntry);
   const updateCallNote = useVendorStore((state) => state.updateCallNote);
   const deleteCallNote = useVendorStore((state) => state.deleteCallNote);
+  const markFollowUpDone = useVendorStore((state) => state.markFollowUpDone);
 
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
   const [isEditVendorVisible, setIsEditVendorVisible] = useState(false);
-  const [isLogCallVisible, setIsLogCallVisible] = useState(false);
   const [isClearDialogVisible, setIsClearDialogVisible] = useState(false);
   const [noteDialogState, setNoteDialogState] = useState<NoteDialogState | null>(null);
   const [noteOptionsTarget, setNoteOptionsTarget] = useState<NoteOptionsTarget | null>(
     null
   );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [deviceContact, setDeviceContact] = useState<DeviceContactDetails | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((message: string) => {
@@ -125,29 +127,6 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     }, 2200);
   }, []);
 
-  const rawVendor = useMemo(
-    () => vendors.find((item) => item.id === vendorId),
-    [vendors, vendorId]
-  );
-
-  const vendorPhoneKey = rawVendor?.phoneInt64 ?? '';
-  const vendorPhoneRaw = rawVendor?.phone ?? '';
-
-  const refreshMergedDeviceContact = useCallback(
-    async (forceRefresh: boolean = false) => {
-      if (!vendorPhoneKey && !vendorPhoneRaw) {
-        setDeviceContact(null);
-        return;
-      }
-      const match = await findMatchingDeviceContactForVendor(
-        { phone: vendorPhoneRaw, phoneInt64: vendorPhoneKey },
-        { forceRefresh, includeAvatar: true }
-      );
-      setDeviceContact(match);
-    },
-    [vendorPhoneKey, vendorPhoneRaw]
-  );
-
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) {
@@ -156,45 +135,32 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     };
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    const load = async (): Promise<void> => {
-      if (!vendorPhoneKey && !vendorPhoneRaw) {
-        if (!cancelled) {
-          setDeviceContact(null);
-        }
-        return;
-      }
-      const match = await findMatchingDeviceContactForVendor(
-        {
-          phone: vendorPhoneRaw,
-          phoneInt64: vendorPhoneKey,
-        },
-        { includeAvatar: true }
-      );
-      if (!cancelled) {
-        setDeviceContact(match);
-      }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [vendorPhoneKey, vendorPhoneRaw]);
-
   useFocusEffect(
     useCallback(() => {
-      void refreshMergedDeviceContact(true);
       void SyncManager.syncNow();
-    }, [refreshMergedDeviceContact])
+    }, [])
+  );
+
+  const rawVendor = useMemo(
+    () => vendors.find((item) => item.id === vendorId),
+    [vendors, vendorId]
   );
 
   const vendor = useMemo(
-    () => (rawVendor ? mergeDeviceContactWithVendor(rawVendor, deviceContact) : undefined),
-    [deviceContact, rawVendor]
+    () => (rawVendor ? mergeVendorWithOwnerProfile(rawVendor) : undefined),
+    [rawVendor]
   );
 
-  const allLogs = useMemo(() => callLogsMap[vendorId] ?? [], [callLogsMap, vendorId]);
+  const allLogs = useMemo(() => {
+    const raw = callLogsMap[vendorId] ?? [];
+    return raw
+      .map((entry) => ({
+        ...entry,
+        notes: sortNotesNewestFirst(entry.notes.filter((n) => !n.deletedAt)),
+      }))
+      .sort((a, b) => b.timestampMs - a.timestampMs);
+  }, [callLogsMap, vendorId]);
+
   const hasCallLogs = allLogs.length > 0;
   const hasChatLogs = useMemo(
     () => allLogs.some((entry) => entry.notes.length > 0),
@@ -206,18 +172,22 @@ export function useVendorController(vendorId: string): VendorControllerResult {
       historyFilter === 'chat'
         ? allLogs.filter((entry) => entry.notes.length > 0)
         : allLogs;
+
     const buckets: Record<DateGroup, CallLogEntry[]> = {
       TODAY: [],
       YESTERDAY: [],
       EARLIER: [],
     };
-    for (const log of filtered) {
-      buckets[log.dateGroup].push(log);
+    for (const entry of filtered) {
+      buckets[entry.dateGroup].push(entry);
     }
-    return GROUP_ORDER.filter((group) => buckets[group].length > 0).map((group) => ({
-      dateGroup: group,
-      entries: buckets[group],
-    }));
+
+    return DESCENDING_GROUP_ORDER.filter((group) => buckets[group].length > 0).map(
+      (group) => ({
+        dateGroup: group,
+        entries: buckets[group].slice().sort((a, b) => b.timestampMs - a.timestampMs),
+      })
+    );
   }, [allLogs, historyFilter]);
 
   const openEditVendor = useCallback(() => {
@@ -228,33 +198,12 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     setIsEditVendorVisible(false);
   }, []);
 
-  const openLogCallDialog = useCallback(() => {
-    setIsLogCallVisible(true);
-  }, []);
-
-  const closeLogCallDialog = useCallback(() => {
-    setIsLogCallVisible(false);
-  }, []);
-
-  const handleSaveLoggedCall = useCallback(
-    async (result: LogCallFormResult) => {
-      await recordVendorCall({
-        vendorId,
-        direction: result.direction,
-        durationSeconds: result.durationSeconds,
-      });
-      setIsLogCallVisible(false);
-      showToast('Call logged');
-    },
-    [recordVendorCall, showToast, vendorId]
-  );
-
   const handleUpdateVendor = useCallback(
     async (input: UpdateVendorInput) => {
       const updated = await updateVendor(vendorId, input);
       setIsEditVendorVisible(false);
       if (updated) {
-        showToast('Vendor updated');
+        showToast('Contact updated');
       }
     },
     [showToast, updateVendor, vendorId]
@@ -267,14 +216,14 @@ export function useVendorController(vendorId: string): VendorControllerResult {
       }
       Alert.alert(
         `Delete ${vendor.name}?`,
-        'This will permanently remove this vendor and its call history from your directory.',
+        'This will permanently remove this contact and its call history from your list.',
         [
           { text: 'Cancel', style: 'cancel' },
           {
             text: 'Delete',
             style: 'destructive',
             onPress: () => {
-              deleteVendors([vendorId]);
+              void deleteVendors([vendorId]);
               onDeleted();
             },
           },
@@ -284,26 +233,20 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     [deleteVendors, vendor, vendorId]
   );
 
-  const openAddNoteDialog = useCallback((logId: string) => {
+  const openAddNoteDialog = useCallback((logId: string | null) => {
     setNoteDialogState({
       visible: true,
       mode: 'create',
       logId,
       initialText: '',
+      initialFollowUpAt: null,
     });
   }, []);
 
   const openNoteOptions = useCallback(
-    (
-      logId: string,
-      noteId: string,
-      currentText: string,
-      anchorRect: PopoverAnchorRect
-    ) => {
+    (note: CallLogNote, anchorRect: PopoverAnchorRect) => {
       setNoteOptionsTarget({
-        logId,
-        noteId,
-        text: currentText,
+        note,
         anchorRect,
       });
     },
@@ -318,7 +261,7 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     if (!noteOptionsTarget) {
       return;
     }
-    const { text } = noteOptionsTarget;
+    const { text } = noteOptionsTarget.note;
     setNoteOptionsTarget(null);
     void copyTextToClipboard(text).then((copied) => {
       if (copied) {
@@ -327,18 +270,29 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     });
   }, [noteOptionsTarget, showToast]);
 
+  const handleChooseMarkDone = useCallback(async () => {
+    if (!noteOptionsTarget) {
+      return;
+    }
+    const { id } = noteOptionsTarget.note;
+    setNoteOptionsTarget(null);
+    await markFollowUpDone(id);
+    showToast('Follow-up marked done');
+  }, [markFollowUpDone, noteOptionsTarget, showToast]);
+
   const handleChooseEditNote = useCallback(() => {
     if (!noteOptionsTarget) {
       return;
     }
-    const target = noteOptionsTarget;
+    const { note } = noteOptionsTarget;
     setNoteOptionsTarget(null);
     setNoteDialogState({
       visible: true,
       mode: 'edit',
-      logId: target.logId,
-      noteId: target.noteId,
-      initialText: target.text,
+      logId: note.callLogId ?? null,
+      noteId: note.id,
+      initialText: note.text,
+      initialFollowUpAt: note.followUpAt ?? null,
     });
   }, [noteOptionsTarget]);
 
@@ -346,10 +300,10 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     if (!noteOptionsTarget) {
       return;
     }
-    const { logId, noteId } = noteOptionsTarget;
+    const { id, callLogId } = noteOptionsTarget.note;
     setNoteOptionsTarget(null);
-    deleteCallNote(vendorId, logId, noteId);
-    showToast('Call note deleted');
+    void deleteCallNote(vendorId, callLogId ?? null, id);
+    showToast('Note deleted');
   }, [deleteCallNote, noteOptionsTarget, showToast, vendorId]);
 
   const closeNoteDialog = useCallback(() => {
@@ -357,33 +311,45 @@ export function useVendorController(vendorId: string): VendorControllerResult {
   }, []);
 
   const handleSaveNote = useCallback(
-    (text: string) => {
+    (text: string, followUpAt: string | null) => {
       if (!noteDialogState || text.trim().length === 0) {
         return;
       }
       if (noteDialogState.mode === 'edit' && noteDialogState.noteId) {
-        updateCallNote(
+        void updateCallNote(
           vendorId,
           noteDialogState.logId,
           noteDialogState.noteId,
-          text
+          text,
+          followUpAt
         );
-        showToast('Call note updated');
+        showToast('Note updated');
+      } else if (noteDialogState.logId) {
+        void addCallNote(vendorId, noteDialogState.logId, text, followUpAt);
+        showToast(followUpAt ? 'Follow-up scheduled' : 'Note added');
       } else {
-        addCallNote(vendorId, noteDialogState.logId, text);
-        showToast('Call note added');
+        void addManualNoteEntry(vendorId, text, followUpAt);
+        showToast(followUpAt ? 'Follow-up scheduled' : 'Note added');
       }
       setNoteDialogState(null);
     },
-    [addCallNote, noteDialogState, showToast, updateCallNote, vendorId]
+    [
+      addCallNote,
+      addManualNoteEntry,
+      noteDialogState,
+      showToast,
+      updateCallNote,
+      vendorId,
+    ]
   );
 
   const openClearHistoryDialog = useCallback(() => {
     if (!hasCallLogs) {
+      showToast('No history to clear');
       return;
     }
     setIsClearDialogVisible(true);
-  }, [hasCallLogs]);
+  }, [hasCallLogs, showToast]);
 
   const closeClearHistoryDialog = useCallback(() => {
     setIsClearDialogVisible(false);
@@ -393,7 +359,7 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     setIsClearDialogVisible(false);
     const clearedCount = await clearVendorEmptyCallLogs(vendorId);
     showToast(
-      clearedCount > 0 ? 'Call logs cleared (chats kept)' : 'No empty call logs to clear'
+      clearedCount > 0 ? 'Call logs cleared (notes kept)' : 'No empty call logs to clear'
     );
   }, [clearVendorEmptyCallLogs, showToast, vendorId]);
 
@@ -417,7 +383,7 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     }
     const result = await openWhatsAppChat(
       vendor.phone,
-      `Hi ${vendor.name}, I have an inquiry and would like to connect with you.`
+      `Hi ${vendor.name}, following up on our conversation.`
     );
     showToast(result.message);
   }, [showToast, vendor]);
@@ -437,7 +403,6 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     hasCallLogs,
     hasChatLogs,
     isEditVendorVisible,
-    isLogCallVisible,
     isClearDialogVisible,
     noteDialogState,
     noteOptionsTarget,
@@ -445,15 +410,13 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     setHistoryFilter,
     openEditVendor,
     closeEditVendor,
-    openLogCallDialog,
-    closeLogCallDialog,
-    handleSaveLoggedCall,
     handleUpdateVendor,
     handleDeleteVendor,
     openAddNoteDialog,
     openNoteOptions,
     closeNoteOptions,
     handleChooseCopyNote,
+    handleChooseMarkDone,
     handleChooseEditNote,
     handleChooseDeleteNote,
     closeNoteDialog,

@@ -126,32 +126,34 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     name: settings.name,
     slug: 'plamani',
     scheme: 'plamani',
-    version: '1.0.0',
+    version: '1.0.1',
     orientation: 'portrait',
     icon: './assets/icon.png',
     userInterfaceStyle: 'light',
     ios: {
       bundleIdentifier: settings.iosBundleIdentifier,
       supportsTablet: true,
-      infoPlist: {
-        NSContactsUsageDescription:
-          'Plamani uses your contacts to identify incoming B2B vendor calls and sync your vendor directory.',
-      },
     },
     android: {
       package: settings.androidPackage,
-      versionCode: 1,
+      versionCode: 2,
       adaptiveIcon: {
         backgroundColor: '#FFFFFF',
         foregroundImage: './assets/adaptive-icon.png',
       },
       permissions: [
-        'android.permission.CALL_PHONE',
-        'android.permission.READ_CONTACTS',
         'android.permission.READ_PHONE_STATE',
         'android.permission.READ_CALL_LOG',
+        'android.permission.SYSTEM_ALERT_WINDOW',
+        'android.permission.POST_NOTIFICATIONS',
       ],
-      blockedPermissions: ['android.permission.WRITE_CONTACTS'],
+      blockedPermissions: [
+        'android.permission.READ_CONTACTS',
+        'android.permission.WRITE_CONTACTS',
+        'android.permission.WRITE_CALL_LOG',
+        'android.permission.CALL_PHONE',
+        'android.permission.PROCESS_OUTGOING_CALLS',
+      ],
       predictiveBackGestureEnabled: false,
     },
     web: {
@@ -174,15 +176,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
           iosUrlScheme,
         },
       ],
-      [
-        'expo-contacts',
-        {
-          contactsPermission:
-            'Allow Plamani to access your contacts to identify vendor calls and manage your B2B directory.',
-        },
-      ],
       'expo-sqlite',
       'expo-secure-store',
+      '@react-native-community/datetimepicker',
       './plugins/withNativeCallerId.ts',
       [
         './plugins/withAndroidProduction.ts',

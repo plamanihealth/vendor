@@ -1,7 +1,13 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
 import { ScreenWrapper } from '../components/layout/ScreenWrapper';
 import {
@@ -18,7 +24,6 @@ import { CallNoteDialog } from '../components/vendor/CallNoteDialog';
 import { CallTimelineItem } from '../components/vendor/CallTimelineItem';
 import { ClearHistoryDialog } from '../components/vendor/ClearHistoryDialog';
 import { DateSectionHeader } from '../components/vendor/DateSectionHeader';
-import { LogCallDialog } from '../components/vendor/LogCallDialog';
 import { useVendorController } from '../controllers/useVendorController';
 import type { MainStackParamList } from '../navigation/types';
 import { theme } from '../theme/theme';
@@ -32,9 +37,7 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
     rawVendor,
     historyFilter,
     groupedLogs,
-    hasCallLogs,
     isEditVendorVisible,
-    isLogCallVisible,
     isClearDialogVisible,
     noteDialogState,
     noteOptionsTarget,
@@ -42,15 +45,13 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
     setHistoryFilter,
     openEditVendor,
     closeEditVendor,
-    openLogCallDialog,
-    closeLogCallDialog,
-    handleSaveLoggedCall,
     handleUpdateVendor,
     handleDeleteVendor,
     openAddNoteDialog,
     openNoteOptions,
     closeNoteOptions,
     handleChooseCopyNote,
+    handleChooseMarkDone,
     handleChooseEditNote,
     handleChooseDeleteNote,
     closeNoteDialog,
@@ -78,34 +79,48 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
   const vendorMenuItems = useMemo<readonly PopoverMenuItem[]>(
     () => [
       {
-        id: 'edit-vendor',
-        label: 'Edit Vendor',
+        id: 'edit-contact',
+        label: 'Edit Contact',
         onPress: openEditVendor,
       },
       {
-        id: 'share-contact',
-        label: 'Share Contact',
-        onPress: () => {
-          void handleShare();
-        },
+        id: 'clear-history',
+        label: 'Clear History',
+        onPress: openClearHistoryDialog,
       },
       {
-        id: 'delete-vendor',
-        label: 'Delete Vendor',
+        id: 'delete-contact',
+        label: 'Delete Contact',
         destructive: true,
         onPress: () => handleDeleteVendor(() => navigation.goBack()),
       },
     ],
-    [handleDeleteVendor, handleShare, navigation, openEditVendor]
+    [handleDeleteVendor, navigation, openClearHistoryDialog, openEditVendor]
   );
 
-  const noteMenuItems = useMemo<readonly PopoverMenuItem[]>(
-    () => [
+  const noteMenuItems = useMemo<readonly PopoverMenuItem[]>(() => {
+    const items: PopoverMenuItem[] = [
       {
         id: 'copy-note',
         label: 'Copy',
         onPress: handleChooseCopyNote,
       },
+    ];
+
+    if (
+      noteOptionsTarget?.note.followUpAt &&
+      noteOptionsTarget.note.followUpStatus === 'PENDING'
+    ) {
+      items.push({
+        id: 'done-followup',
+        label: 'Mark Follow-Up Done',
+        onPress: () => {
+          void handleChooseMarkDone();
+        },
+      });
+    }
+
+    items.push(
       {
         id: 'edit-note',
         label: 'Edit',
@@ -116,16 +131,23 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
         label: 'Delete',
         destructive: true,
         onPress: handleChooseDeleteNote,
-      },
-    ],
-    [handleChooseCopyNote, handleChooseDeleteNote, handleChooseEditNote]
-  );
+      }
+    );
+
+    return items;
+  }, [
+    handleChooseCopyNote,
+    handleChooseDeleteNote,
+    handleChooseEditNote,
+    handleChooseMarkDone,
+    noteOptionsTarget,
+  ]);
 
   if (!vendor) {
     return (
       <ScreenWrapper backgroundColor={theme.colors.surfaceCard}>
         <View style={styles.missingWrapper}>
-          <Text style={styles.missingTitle}>Vendor not found</Text>
+          <Text style={styles.missingTitle}>Contact not found</Text>
           <AppButton label="Go Back" onPress={() => navigation.goBack()} />
         </View>
       </ScreenWrapper>
@@ -156,184 +178,168 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
         </View>
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.heroSection}>
-          <View style={styles.heroHeaderRow}>
-            <Avatar
-              name={vendor.name}
-              imageUri={vendor.avatarUri}
-              size="lg"
-              tone="action"
-            />
-            <View style={styles.heroTextCol}>
-              <Text style={styles.vendorName}>{vendor.name}</Text>
-              {vendor.company ? <Text style={styles.companyName}>{vendor.company}</Text> : null}
-              {vendor.memoryTag.trim() ? (
-                <Text style={styles.memoryTag}>{vendor.memoryTag.trim()}</Text>
-              ) : null}
-            </View>
-          </View>
-
-          {vendor.services.length > 0 ? (
-            <View style={styles.chipsRow}>
-              {vendor.services.map((service) => (
-                <ServiceChip key={service} label={service} />
-              ))}
-            </View>
-          ) : null}
-
-          <View style={styles.infoCard}>
-            <View style={styles.infoRow}>
-              <MaterialIcons name="call" size={16} color={theme.colors.actionBlue} />
-              <Text style={styles.infoText}>{vendor.phone}</Text>
-            </View>
-            {vendor.location ? (
-              <View style={styles.infoRow}>
-                <MaterialIcons name="location-on" size={16} color={theme.colors.actionBlue} />
-                <Text style={styles.infoText}>{vendor.location}</Text>
+      <View style={styles.timelineWrapper}>
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.heroSection}>
+            <View style={styles.heroHeaderRow}>
+              <Avatar
+                name={vendor.name}
+                imageUri={vendor.avatarUri}
+                size="lg"
+                tone="action"
+              />
+              <View style={styles.heroTextCol}>
+                <Text style={styles.vendorName}>{vendor.name}</Text>
+                {vendor.company ? <Text style={styles.companyName}>{vendor.company}</Text> : null}
+                {vendor.memoryTag.trim() ? (
+                  <Text style={styles.memoryTag}>{vendor.memoryTag.trim()}</Text>
+                ) : null}
               </View>
-            ) : null}
-            {vendor.email ? (
-              <View style={styles.infoRow}>
-                <MaterialIcons name="mail-outline" size={16} color={theme.colors.actionBlue} />
-                <Text style={styles.infoText}>{vendor.email}</Text>
-              </View>
-            ) : null}
-          </View>
+            </View>
 
-          <View style={styles.actionRow}>
-            <AppButton
-              label="Call"
-              variant="primary"
-              height={44}
-              borderRadius={theme.radii.full}
-              style={styles.actionPill}
-              onPress={() => void handleCall()}
-              leftIcon={
-                <MaterialIcons name="call" size={18} color={theme.colors.onSecondary} />
-              }
-            />
-            <AppButton
-              label="WhatsApp"
-              variant="outline"
-              height={44}
-              borderRadius={theme.radii.full}
-              style={styles.actionPill}
-              onPress={() => void handleWhatsApp()}
-              leftIcon={
-                <MaterialIcons name="chat" size={18} color={theme.colors.textPrimary} />
-              }
-            />
-            <AppButton
-              label="Share"
-              variant="outline"
-              height={44}
-              borderRadius={theme.radii.full}
-              style={styles.actionPill}
-              onPress={() => void handleShare()}
-              leftIcon={
-                <MaterialIcons name="share" size={18} color={theme.colors.textPrimary} />
-              }
-            />
-          </View>
-        </View>
-
-        <View style={styles.controlsBar}>
-          <View style={styles.filterToggleGroup}>
-            <Pressable
-              accessibilityRole="tab"
-              accessibilityState={{ selected: historyFilter === 'all' }}
-              onPress={() => setHistoryFilter('all')}
-              style={[
-                styles.filterTogglePill,
-                historyFilter === 'all' && styles.filterTogglePillActive,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.filterToggleLabel,
-                  historyFilter === 'all' && styles.filterToggleLabelActive,
-                ]}
-              >
-                All
-              </Text>
-            </Pressable>
-
-            <Pressable
-              accessibilityRole="tab"
-              accessibilityState={{ selected: historyFilter === 'chat' }}
-              onPress={() => setHistoryFilter('chat')}
-              style={[
-                styles.filterTogglePill,
-                historyFilter === 'chat' && styles.filterTogglePillActive,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.filterToggleLabel,
-                  historyFilter === 'chat' && styles.filterToggleLabelActive,
-                ]}
-              >
-                Chat
-              </Text>
-            </Pressable>
-          </View>
-
-          <View style={styles.rightControls}>
-            <Pressable
-              accessibilityRole="button"
-              onPress={openLogCallDialog}
-              style={({ pressed }) => [styles.logCallBtn, pressed && styles.logCallBtnPressed]}
-            >
-              <MaterialIcons name="add" size={16} color={theme.colors.actionBlue} />
-              <Text style={styles.logCallText}>Log</Text>
-            </Pressable>
-
-            {hasCallLogs ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={openClearHistoryDialog}
-                style={({ pressed }) => [styles.clearAllBtn, pressed && styles.clearAllPressed]}
-              >
-                <Text style={styles.clearAllText}>Clear</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        </View>
-
-        <View style={styles.timelineSection}>
-          {groupedLogs.length === 0 ? (
-            <Text style={styles.emptyHistoryText}>
-              {historyFilter === 'chat'
-                ? 'No chat notes recorded yet.'
-                : 'No call history recorded yet.'}
-            </Text>
-          ) : (
-            groupedLogs.map((group) => (
-              <View key={group.dateGroup} style={styles.timelineGroup}>
-                <DateSectionHeader title={group.dateGroup} variant="pill" />
-                {group.entries.map((entry) => (
-                  <CallTimelineItem
-                    key={entry.id}
-                    entry={entry}
-                    onOpenAddNote={openAddNoteDialog}
-                    onOpenNoteOptions={openNoteOptions}
-                  />
+            {vendor.services.length > 0 ? (
+              <View style={styles.chipsRow}>
+                {vendor.services.map((service) => (
+                  <ServiceChip key={service} label={service} />
                 ))}
               </View>
-            ))
-          )}
-        </View>
-      </ScrollView>
+            ) : null}
 
-      {toastMessage ? (
-        <View pointerEvents="none" style={styles.toastWrapper}>
-          <InfoBanner iconName="check-circle" message={toastMessage} tone="toast" />
-        </View>
-      ) : null}
+            <View style={styles.infoCard}>
+              <View style={styles.infoRow}>
+                <MaterialIcons name="call" size={16} color={theme.colors.actionBlue} />
+                <Text style={styles.infoText}>{vendor.phone}</Text>
+              </View>
+              {vendor.location ? (
+                <View style={styles.infoRow}>
+                  <MaterialIcons name="location-on" size={16} color={theme.colors.actionBlue} />
+                  <Text style={styles.infoText}>{vendor.location}</Text>
+                </View>
+              ) : null}
+            </View>
+
+            <View style={styles.actionRow}>
+              <AppButton
+                label="Call"
+                variant="primary"
+                height={44}
+                borderRadius={theme.radii.full}
+                style={styles.actionPill}
+                onPress={() => void handleCall()}
+                leftIcon={
+                  <MaterialIcons name="call" size={18} color={theme.colors.onSecondary} />
+                }
+              />
+              <AppButton
+                label="WhatsApp"
+                variant="outline"
+                height={44}
+                borderRadius={theme.radii.full}
+                style={styles.actionPill}
+                onPress={() => void handleWhatsApp()}
+                leftIcon={
+                  <MaterialIcons name="chat" size={18} color={theme.colors.textPrimary} />
+                }
+              />
+              <AppButton
+                label="Share"
+                variant="outline"
+                height={44}
+                borderRadius={theme.radii.full}
+                style={styles.actionPill}
+                onPress={() => void handleShare()}
+                leftIcon={
+                  <MaterialIcons name="share" size={18} color={theme.colors.textPrimary} />
+                }
+              />
+            </View>
+          </View>
+
+          <View style={styles.controlsBar}>
+            <View style={styles.filterToggleGroup}>
+              <Pressable
+                accessibilityRole="tab"
+                accessibilityState={{ selected: historyFilter === 'all' }}
+                onPress={() => setHistoryFilter('all')}
+                style={[
+                  styles.filterTogglePill,
+                  historyFilter === 'all' && styles.filterTogglePillActive,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.filterToggleLabel,
+                    historyFilter === 'all' && styles.filterToggleLabelActive,
+                  ]}
+                >
+                  All
+                </Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="tab"
+                accessibilityState={{ selected: historyFilter === 'chat' }}
+                onPress={() => setHistoryFilter('chat')}
+                style={[
+                  styles.filterTogglePill,
+                  historyFilter === 'chat' && styles.filterTogglePillActive,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.filterToggleLabel,
+                    historyFilter === 'chat' && styles.filterToggleLabelActive,
+                  ]}
+                >
+                  Notes
+                </Text>
+              </Pressable>
+            </View>
+
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => openAddNoteDialog(null)}
+              style={({ pressed }) => [styles.addNoteBtn, pressed && styles.addNoteBtnPressed]}
+            >
+              <MaterialIcons name="add" size={16} color={theme.colors.actionBlue} />
+              <Text style={styles.addNoteText}>Add</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.timelineSection}>
+            {groupedLogs.length === 0 ? (
+              <Text style={styles.emptyHistoryText}>
+                {historyFilter === 'chat'
+                  ? 'No notes recorded yet. Tap + Add to create one.'
+                  : 'No calls or notes yet. Tap + Add to create a note.'}
+              </Text>
+            ) : (
+              groupedLogs.map((group) => (
+                <View key={group.dateGroup} style={styles.timelineGroup}>
+                  <DateSectionHeader title={group.dateGroup} variant="pill" />
+                  {group.entries.map((entry) => (
+                    <CallTimelineItem
+                      key={entry.id}
+                      entry={entry}
+                      onOpenAddNote={openAddNoteDialog}
+                      onOpenNoteOptions={openNoteOptions}
+                    />
+                  ))}
+                </View>
+              ))
+            )}
+          </View>
+        </ScrollView>
+
+        {toastMessage ? (
+          <View pointerEvents="none" style={styles.toastWrapper}>
+            <InfoBanner iconName="check-circle" message={toastMessage} tone="toast" />
+          </View>
+        ) : null}
+      </View>
 
       <AddVendorDialog
         visible={isEditVendorVisible}
@@ -352,17 +358,9 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
         visible={Boolean(noteDialogState?.visible)}
         mode={noteDialogState?.mode ?? 'create'}
         initialText={noteDialogState?.initialText ?? ''}
+        initialFollowUpAt={noteDialogState?.initialFollowUpAt ?? null}
         onClose={closeNoteDialog}
         onSave={handleSaveNote}
-      />
-
-      <LogCallDialog
-        visible={isLogCallVisible}
-        vendorName={vendor.name}
-        onClose={closeLogCallDialog}
-        onSave={(result) => {
-          void handleSaveLoggedCall(result);
-        }}
       />
 
       <PopoverMenu
@@ -412,6 +410,10 @@ const styles = StyleSheet.create({
   },
   iconBtnPressed: {
     backgroundColor: theme.colors.surfaceSubtle,
+  },
+  timelineWrapper: {
+    flex: 1,
+    position: 'relative',
   },
   scrollContent: {
     flexGrow: 1,
@@ -512,12 +514,7 @@ const styles = StyleSheet.create({
     color: theme.colors.actionBlue,
     fontWeight: '700',
   },
-  rightControls: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  logCallBtn: {
+  addNoteBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -528,25 +525,13 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: theme.colors.actionBlue,
   },
-  logCallBtnPressed: {
+  addNoteBtnPressed: {
     backgroundColor: theme.colors.primaryFixed,
   },
-  logCallText: {
+  addNoteText: {
     ...theme.typography.labelMd,
     color: theme.colors.actionBlue,
     fontWeight: '700',
-  },
-  clearAllBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderRadius: theme.radii.full,
-  },
-  clearAllPressed: {
-    backgroundColor: theme.colors.surfaceSubtle,
-  },
-  clearAllText: {
-    ...theme.typography.labelMd,
-    color: theme.colors.textMuted,
   },
   timelineSection: {
     flexGrow: 1,

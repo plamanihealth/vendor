@@ -4,7 +4,12 @@ import { callLogRepo } from '../db/callLogRepo';
 import { noteRepo } from '../db/noteRepo';
 import { getPendingOutboxCount } from '../db/outboxRepo';
 import { vendorRepo } from '../db/vendorRepo';
-import type { CallDirection, CallLogEntry } from '../models/CallLog';
+import type {
+  CallDirection,
+  CallLogEntry,
+  CallLogNote,
+  FollowUpStatus,
+} from '../models/CallLog';
 import type { CreateVendorInput, UpdateVendorInput, Vendor } from '../models/Vendor';
 import { CallerIdBridge } from '../native/CallerIdBridge';
 import { SyncManager } from '../sync/SyncManager';
@@ -22,6 +27,7 @@ export interface RecordVendorCallInput {
 interface VendorState {
   vendors: Vendor[];
   callLogsByVendor: Record<string, CallLogEntry[]>;
+  notesByVendor: Record<string, CallLogNote[]>;
   searchQuery: string;
   activeFilter: VendorFilter;
   isHydrating: boolean;
@@ -42,14 +48,28 @@ interface VendorState {
   clearVendorEmptyCallLogs: (vendorId: string) => Promise<number>;
   clearVendorCallLogs: (vendorId: string) => Promise<number>;
   deleteCallLog: (vendorId: string, logId: string) => Promise<void>;
-  addCallNote: (vendorId: string, logId: string, noteText: string) => Promise<void>;
+  addCallNote: (
+    vendorId: string,
+    logId: string | null,
+    noteText: string,
+    followUpAt?: string | null
+  ) => Promise<void>;
+  addManualNoteEntry: (
+    vendorId: string,
+    noteText: string,
+    followUpAt?: string | null
+  ) => Promise<void>;
   updateCallNote: (
     vendorId: string,
-    logId: string,
+    logId: string | null,
     noteId: string,
-    noteText: string
+    noteText: string,
+    followUpAt?: string | null,
+    followUpStatus?: FollowUpStatus | null
   ) => Promise<void>;
-  deleteCallNote: (vendorId: string, logId: string, noteId: string) => Promise<void>;
+  deleteCallNote: (vendorId: string, logId: string | null, noteId: string) => Promise<void>;
+  markFollowUpDone: (noteId: string) => Promise<void>;
+  clearCompletedFollowUps: () => Promise<number>;
 }
 
 function getCurrentUserId(): string {
@@ -59,6 +79,7 @@ function getCurrentUserId(): string {
 export const useVendorStore = create<VendorState>((set, get) => ({
   vendors: [],
   callLogsByVendor: {},
+  notesByVendor: {},
   searchQuery: '',
   activeFilter: 'All',
   isHydrating: false,
@@ -90,6 +111,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
       set({
         vendors: [],
         callLogsByVendor: {},
+        notesByVendor: {},
         pendingSyncCount: 0,
         isHydrating: false,
       });
@@ -98,11 +120,13 @@ export const useVendorStore = create<VendorState>((set, get) => ({
 
     set({ isHydrating: true });
     try {
-      const [vendors, callLogsByVendor, pendingSyncCount] = await Promise.all([
-        vendorRepo.getActiveVendors(userId),
-        callLogRepo.getActiveCallLogsByVendorMap(userId),
-        getPendingOutboxCount(),
-      ]);
+      const [vendors, callLogsByVendor, notesByVendor, pendingSyncCount] =
+        await Promise.all([
+          vendorRepo.getActiveVendors(userId),
+          callLogRepo.getActiveCallLogsByVendorMap(userId),
+          noteRepo.getActiveNotesByVendorMap(userId),
+          getPendingOutboxCount(),
+        ]);
 
       if (getCurrentUserId() !== userId) {
         set({ isHydrating: false });
@@ -112,6 +136,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
       set({
         vendors,
         callLogsByVendor,
+        notesByVendor,
         pendingSyncCount,
         isHydrating: false,
       });
@@ -137,6 +162,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     set({
       vendors: [],
       callLogsByVendor: {},
+      notesByVendor: {},
       searchQuery: '',
       activeFilter: 'All',
       isHydrating: false,
@@ -218,7 +244,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     void SyncManager.syncNow();
   },
 
-  addCallNote: async (vendorId, logId, noteText) => {
+  addCallNote: async (vendorId, logId, noteText, followUpAt = null) => {
     const trimmed = noteText.trim();
     if (!trimmed) {
       return;
@@ -229,19 +255,60 @@ export const useVendorStore = create<VendorState>((set, get) => ({
       vendorId,
       callLogId: logId,
       content: trimmed,
+      followUpAt,
     });
     await get().hydrateFromDatabase();
     void CallerIdBridge.syncDirectory();
     void SyncManager.syncNow();
   },
 
-  updateCallNote: async (_vendorId, _logId, noteId, noteText) => {
+  addManualNoteEntry: async (vendorId, noteText, followUpAt = null) => {
     const trimmed = noteText.trim();
     if (!trimmed) {
       return;
     }
 
-    await noteRepo.updateNoteLocally(noteId, trimmed);
+    const userId = getCurrentUserId();
+    const now = new Date().toISOString();
+    const manualEntry = await callLogRepo.createCallLogLocally({
+      userId,
+      vendorId,
+      direction: 'manual',
+      durationSeconds: 0,
+      calledAt: now,
+    });
+
+    await noteRepo.createNoteLocally({
+      userId,
+      vendorId,
+      callLogId: manualEntry?.id ?? null,
+      content: trimmed,
+      followUpAt,
+    });
+
+    await get().hydrateFromDatabase();
+    void CallerIdBridge.syncDirectory();
+    void SyncManager.syncNow();
+  },
+
+  updateCallNote: async (
+    _vendorId,
+    _logId,
+    noteId,
+    noteText,
+    followUpAt,
+    followUpStatus
+  ) => {
+    const trimmed = noteText.trim();
+    if (!trimmed) {
+      return;
+    }
+
+    await noteRepo.updateNoteLocally(noteId, {
+      content: trimmed,
+      followUpAt,
+      followUpStatus,
+    });
     await get().hydrateFromDatabase();
     void CallerIdBridge.syncDirectory();
     void SyncManager.syncNow();
@@ -252,5 +319,18 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     await get().hydrateFromDatabase();
     void CallerIdBridge.syncDirectory();
     void SyncManager.syncNow();
+  },
+
+  markFollowUpDone: async (noteId) => {
+    await noteRepo.markFollowUpDoneLocally(noteId);
+    await get().hydrateFromDatabase();
+    void SyncManager.syncNow();
+  },
+
+  clearCompletedFollowUps: async () => {
+    const cleared = await noteRepo.clearCompletedFollowUpsLocally(getCurrentUserId());
+    await get().hydrateFromDatabase();
+    void SyncManager.syncNow();
+    return cleared;
   },
 }));

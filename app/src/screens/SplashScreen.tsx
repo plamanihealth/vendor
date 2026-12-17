@@ -36,12 +36,12 @@ export const SplashScreen: React.FC<Props> = ({ navigation }) => {
         <View style={styles.brandBlock}>
           <PlamaniLogo size={104} />
           <Text style={styles.title}>Plamani</Text>
-          <Text style={styles.subtitle}>Smart B2B Vendor Directory</Text>
+          <Text style={styles.subtitle}>Smart Business Contacts</Text>
         </View>
 
         <View style={styles.footer}>
           <ActivityIndicator size="small" color={theme.colors.onPrimaryContainer} />
-          <Text style={styles.footerText}>Enterprise Caller ID & Vendor Sync</Text>
+          <Text style={styles.footerText}>Caller ID &amp; Call Notes Sync</Text>
         </View>
       </Animated.View>
     </ScreenWrapper>

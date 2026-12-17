@@ -6,11 +6,7 @@ import type {
   UpdateVendorInput,
   Vendor,
 } from '../models/Vendor';
-import {
-  type ContactIndexCache,
-  matchDeviceContactFromIndex,
-  mergeDeviceContactWithVendor,
-} from '../utils/contactMerge';
+import { mergeVendorWithOwnerProfile } from '../utils/contactMerge';
 import {
   formatDateGroupFromIso,
   formatTimeLabelFromIso,
@@ -32,7 +28,6 @@ export interface CallerDirectoryEntry {
   last10Digits: string;
   label: string;
   company: string;
-  category: string;
   location: string;
   memoryTag: string;
   lastNoteSnippet: string | null;
@@ -46,7 +41,6 @@ interface RawVendorRow {
   name: string;
   company_name: string | null;
   memory_tag: string | null;
-  category: string | null;
   phone_raw: string;
   phone_e164: string;
   phone_int64: number;
@@ -109,7 +103,6 @@ function mapVendorRow(
     name: row.name,
     company: row.company_name ?? '',
     memoryTag: row.memory_tag?.trim() ?? '',
-    category: row.category ?? undefined,
     services: parseServicesJson(row.services_json),
     phone: row.phone_raw,
     phoneE164: row.phone_e164,
@@ -208,7 +201,7 @@ export const vendorRepo = {
     }>(
       `SELECT vendor_id, direction, called_at
        FROM call_logs
-       WHERE user_id = ? AND deleted_at IS NULL
+       WHERE user_id = ? AND deleted_at IS NULL AND direction != 'MANUAL'
        ORDER BY called_at DESC`,
       scopedUserId
     );
@@ -242,7 +235,7 @@ export const vendorRepo = {
       return null;
     }
     const latestCall = await db.getFirstAsync<{ direction: string; called_at: string }>(
-      `SELECT direction, called_at FROM call_logs WHERE vendor_id = ? AND deleted_at IS NULL ORDER BY called_at DESC LIMIT 1`,
+      `SELECT direction, called_at FROM call_logs WHERE vendor_id = ? AND deleted_at IS NULL AND direction != 'MANUAL' ORDER BY called_at DESC LIMIT 1`,
       row.id
     );
     return mapVendorRow(row, 0, latestCall);
@@ -269,17 +262,16 @@ export const vendorRepo = {
 
       await txn.runAsync(
         `INSERT INTO vendors (
-           id, user_id, name, company_name, memory_tag, category,
+           id, user_id, name, company_name, memory_tag,
            phone_raw, phone_e164, phone_int64, services_json,
            last_note_snippet, avatar_tone, location, payment_terms,
            sync_status, deleted_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, 'PENDING', NULL, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, 'PENDING', NULL, ?, ?)`,
         vendorId,
         userId,
         trimmedName,
         companyName,
         memoryTag,
-        input.category?.trim() ?? null,
         normalized.display,
         normalized.e164,
         phoneInt64Num,
@@ -300,7 +292,6 @@ export const vendorRepo = {
             name: trimmedName,
             companyName,
             memoryTag,
-            category: input.category?.trim() ?? null,
             phoneRaw: normalized.display,
           },
         },
@@ -318,7 +309,6 @@ export const vendorRepo = {
       name: trimmedName,
       company: companyName ?? '',
       memoryTag: memoryTag ?? '',
-      category: input.category?.trim(),
       services,
       phone: normalized.display,
       phoneE164: normalized.e164,
@@ -395,7 +385,6 @@ export const vendorRepo = {
             name: trimmedName,
             companyName: existingRow.company_name,
             memoryTag,
-            category: existingRow.category,
             phoneRaw: normalized.display,
           },
         },
@@ -412,7 +401,7 @@ export const vendorRepo = {
       vendorId
     );
     const latestCall = await db.getFirstAsync<{ direction: string; called_at: string }>(
-      `SELECT direction, called_at FROM call_logs WHERE vendor_id = ? AND deleted_at IS NULL ORDER BY called_at DESC LIMIT 1`,
+      `SELECT direction, called_at FROM call_logs WHERE vendor_id = ? AND deleted_at IS NULL AND direction != 'MANUAL' ORDER BY called_at DESC LIMIT 1`,
       vendorId
     );
     return updatedRow ? mapVendorRow(updatedRow, 0, latestCall) : null;
@@ -591,7 +580,6 @@ export const vendorRepo = {
     await runWriteTransaction(async (txn) => {
       for (let i = 0; i < serverVendors.length; i += 1) {
         const dto = serverVendors[i];
-        const services = dto.category ? [dto.category] : [];
         const phoneInt64Num = Number(dto.phoneInt64 || '0');
         const tone = getAvatarToneForIndex(i);
         const ownerName = dto.ownerProfile?.name ?? null;
@@ -601,17 +589,16 @@ export const vendorRepo = {
 
         await txn.runAsync(
           `INSERT INTO vendors (
-             id, user_id, name, company_name, memory_tag, category,
+             id, user_id, name, company_name, memory_tag,
              phone_raw, phone_e164, phone_int64, services_json,
              last_note_snippet, avatar_tone, location, payment_terms,
              owner_name, owner_company_name, owner_services_json, owner_avatar_url,
              sync_status, deleted_at, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?, ?, ?, 'SYNCED', ?, ?, ?)
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', NULL, ?, NULL, NULL, ?, ?, ?, ?, 'SYNCED', ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              company_name = excluded.company_name,
              memory_tag = excluded.memory_tag,
-             category = excluded.category,
              phone_raw = excluded.phone_raw,
              phone_e164 = excluded.phone_e164,
              phone_int64 = excluded.phone_int64,
@@ -629,11 +616,9 @@ export const vendorRepo = {
           dto.name,
           dto.companyName ?? null,
           dto.memoryTag,
-          dto.category,
           dto.phoneRaw,
           dto.phoneE164,
           phoneInt64Num,
-          JSON.stringify(services),
           tone,
           ownerName,
           ownerCompany,
@@ -693,10 +678,7 @@ export const vendorRepo = {
     });
   },
 
-  async getCallerDirectoryEntries(
-    contactIndex: ContactIndexCache | null = null,
-    userId?: string
-  ): Promise<CallerDirectoryEntry[]> {
+  async getCallerDirectoryEntries(userId?: string): Promise<CallerDirectoryEntry[]> {
     const db = await getDatabase();
     let scopedUserId = userId;
     if (scopedUserId === undefined) {
@@ -724,7 +706,7 @@ export const vendorRepo = {
     }>(
       `SELECT vendor_id, direction, duration_seconds, called_at
        FROM call_logs
-       WHERE user_id = ? AND deleted_at IS NULL
+       WHERE user_id = ? AND deleted_at IS NULL AND direction != 'MANUAL'
        ORDER BY called_at DESC`,
       scopedUserId
     );
@@ -754,10 +736,8 @@ export const vendorRepo = {
     return rows
       .map((row, index) => {
         const mappedVendor = mapVendorRow(row, index, null);
-        const deviceContact = matchDeviceContactFromIndex(contactIndex, mappedVendor);
-        const merged = mergeDeviceContactWithVendor(mappedVendor, deviceContact);
+        const merged = mergeVendorWithOwnerProfile(mappedVendor);
         const phoneInt64Str = String(row.phone_int64);
-        const categoryText = merged.services.join(', ');
         return {
           id: row.id,
           name: merged.name,
@@ -769,7 +749,6 @@ export const vendorRepo = {
               ? `${merged.name} (${merged.memoryTag})`
               : merged.name,
           company: merged.company,
-          category: categoryText,
           location: merged.location ?? '',
           memoryTag: merged.memoryTag,
           lastNoteSnippet: row.last_note_snippet,

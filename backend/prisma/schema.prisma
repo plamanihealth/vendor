@@ -11,6 +11,13 @@ enum CallDirection {
   INCOMING
   OUTGOING
   MISSED
+  MANUAL
+}
+
+enum FollowUpStatus {
+  PENDING
+  DONE
+  CLEARED
 }
 
 model User {
@@ -40,7 +47,6 @@ model Vendor {
   name        String
   companyName String?
   memoryTag   String?
-  category    String?
   phoneRaw    String
   phoneE164   String
   phoneInt64  BigInt
@@ -79,15 +85,17 @@ model CallLog {
 }
 
 model VendorNote {
-  id        String    @id @default(uuid()) @db.Uuid
-  userId    String    @db.Uuid
-  vendorId  String    @db.Uuid
-  callLogId String?   @db.Uuid
-  content   String
-  notedAt   DateTime
-  deletedAt DateTime?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  id             String          @id @default(uuid()) @db.Uuid
+  userId         String          @db.Uuid
+  vendorId       String          @db.Uuid
+  callLogId      String?         @db.Uuid
+  content        String
+  notedAt        DateTime
+  followUpAt     DateTime?
+  followUpStatus FollowUpStatus?
+  deletedAt      DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
 
   user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   vendor  Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
@@ -96,4 +104,5 @@ model VendorNote {
   @@index([userId, updatedAt, id])
   @@index([callLogId, notedAt])
   @@index([vendorId, notedAt])
+  @@index([userId, followUpStatus, followUpAt])
 }

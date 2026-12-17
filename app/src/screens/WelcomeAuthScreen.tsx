@@ -18,22 +18,23 @@ interface FeatureHighlight {
 
 const FEATURE_HIGHLIGHTS: readonly FeatureHighlight[] = [
   {
-    id: 'instant-caller-id',
+    id: 'caller-id-ring',
     icon: 'call',
-    title: 'Instant Caller ID',
-    description: 'Know exactly which vendor is calling before you pick up.',
+    title: 'Caller ID on Ring',
+    description: 'See saved tags and your last note before picking up.',
   },
   {
-    id: 'cloud-backup',
-    icon: 'cloud-sync',
-    title: 'Cloud Backup & Sync',
-    description: 'Your vendor data is securely backed up across all devices.',
+    id: 'separate-work-book',
+    icon: 'business-center',
+    title: 'Separate Work Book',
+    description:
+      'Keep clients, leads, and suppliers out of your personal phonebook.',
   },
   {
-    id: 'secure-network',
-    icon: 'verified-user',
-    title: 'Secure Vendor Network',
-    description: 'Build a private directory of your trusted business contacts.',
+    id: 'simple-follow-ups',
+    icon: 'event-note',
+    title: 'Simple Follow-Ups',
+    description: 'Turn call notes into scheduled callbacks across devices.',
   },
 ];
 
@@ -53,9 +54,15 @@ export const WelcomeAuthScreen: React.FC = () => {
       >
         <View style={styles.brandSection}>
           <PlamaniLogo size={96} />
-          <Text style={styles.headline}>The Smart B2B Vendor Directory.</Text>
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            style={styles.headline}
+          >
+            Know Every Caller.
+          </Text>
           <Text style={styles.subtitle}>
-            Identify vendors, manage contacts, and track interactions seamlessly.
+            Separate work contacts, instant caller notes, and simple follow-ups.
           </Text>
         </View>
 
@@ -123,7 +130,7 @@ export const WelcomeAuthScreen: React.FC = () => {
 
             <InfoBanner
               iconName="lock"
-              message="Enterprise-grade 256-bit AES encryption"
+              message="256-bit encrypted • Your contacts stay private"
               style={styles.encryptionNote}
             />
           </View>

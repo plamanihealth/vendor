@@ -1,5 +1,5 @@
 import type { ApiCallLogDto } from '../api/client';
-import type { CallLogEntry, CallLogNote } from '../models/CallLog';
+import type { CallLogEntry, CallLogNote, FollowUpStatus } from '../models/CallLog';
 import type { SyncStatus } from '../models/User';
 import type { CallDirection } from '../models/Vendor';
 import {
@@ -31,15 +31,26 @@ interface RawNoteRow {
   call_log_id: string | null;
   content: string;
   noted_at: string;
+  follow_up_at: string | null;
+  follow_up_status: string | null;
+  deleted_at: string | null;
   sync_status: string;
   updated_at: string;
 }
 
+function parseFollowUpStatus(raw: string | null): FollowUpStatus | null {
+  if (raw === 'PENDING' || raw === 'DONE' || raw === 'CLEARED') {
+    return raw;
+  }
+  return null;
+}
+
 export function toBackendDirection(
   direction: CallDirection
-): 'INCOMING' | 'OUTGOING' | 'MISSED' {
+): 'INCOMING' | 'OUTGOING' | 'MISSED' | 'MANUAL' {
   if (direction === 'incoming') return 'INCOMING';
   if (direction === 'missed') return 'MISSED';
+  if (direction === 'manual') return 'MANUAL';
   return 'OUTGOING';
 }
 
@@ -49,6 +60,7 @@ export function fromBackendDirection(
   const upper = direction.toUpperCase();
   if (upper === 'INCOMING') return 'incoming';
   if (upper === 'MISSED') return 'missed';
+  if (upper === 'MANUAL') return 'manual';
   return 'outgoing';
 }
 
@@ -118,10 +130,11 @@ export const callLogRepo = {
     );
 
     const noteRows = await db.getAllAsync<RawNoteRow>(
-      `SELECT id, vendor_id, call_log_id, content, noted_at, sync_status, updated_at
+      `SELECT id, vendor_id, call_log_id, content, noted_at,
+              follow_up_at, follow_up_status, deleted_at, sync_status, updated_at
        FROM vendor_notes
        WHERE user_id = ? AND deleted_at IS NULL
-       ORDER BY noted_at ASC`,
+       ORDER BY noted_at DESC, created_at DESC`,
       scopedUserId
     );
 
@@ -138,6 +151,9 @@ export const callLogRepo = {
         text: note.content,
         timestamp: formatTimeLabelFromIso(note.noted_at),
         notedAt: note.noted_at,
+        followUpAt: note.follow_up_at,
+        followUpStatus: parseFollowUpStatus(note.follow_up_status),
+        deletedAt: note.deleted_at,
         syncStatus: note.sync_status as SyncStatus,
         updatedAt: note.updated_at,
       });
@@ -410,7 +426,7 @@ export const callLogRepo = {
 
     await runWriteTransaction(async (txn) => {
       const activeRows = await txn.getAllAsync<{ id: string }>(
-        'SELECT id FROM call_logs WHERE deleted_at IS NULL'
+        `SELECT id FROM call_logs WHERE deleted_at IS NULL AND direction != 'MANUAL'`
       );
       if (activeRows.length === 0) {
         return;
@@ -419,7 +435,7 @@ export const callLogRepo = {
       await txn.runAsync(
         `UPDATE call_logs
          SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
-         WHERE deleted_at IS NULL`,
+         WHERE deleted_at IS NULL AND direction != 'MANUAL'`,
         now,
         now
       );

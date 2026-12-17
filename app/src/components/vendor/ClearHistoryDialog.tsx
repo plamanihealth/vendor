@@ -63,7 +63,7 @@ export const ClearHistoryDialog: React.FC<ClearHistoryDialogProps> = React.memo(
               >
                 <Text style={styles.dangerOptionTitle}>Delete all</Text>
                 <Text style={styles.dangerOptionHint}>
-                  Deletes all call logs and all chat notes for this vendor.
+                  Deletes all call logs and all chat notes for this contact.
                 </Text>
               </Pressable>
             </View>

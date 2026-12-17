@@ -1,4 +1,3 @@
-import * as Contacts from 'expo-contacts';
 import { Linking, PermissionsAndroid, Platform } from 'react-native';
 
 import { CallerIdBridge, type CallerIdStatus } from '../native/CallerIdBridge';
@@ -33,12 +32,7 @@ export function isCallerIdSetupComplete(status: CallerIdStatus): boolean {
   }
   if (status.platform === 'android') {
     const roleOk = !status.isCallScreeningRoleSupported || status.hasCallScreeningRole;
-    return (
-      status.hasContactsPermission &&
-      status.hasPhonePermissions &&
-      status.hasOverlayPermission &&
-      roleOk
-    );
+    return status.hasPhonePermissions && status.hasOverlayPermission && roleOk;
   }
   return true;
 }
@@ -55,7 +49,7 @@ export function getNextMissingPermissionStep(
   if (status.platform !== 'android') {
     return 'complete';
   }
-  if (!status.hasContactsPermission || !status.hasPhonePermissions) {
+  if (!status.hasPhonePermissions) {
     return 'runtime';
   }
   if (status.isCallScreeningRoleSupported && !status.hasCallScreeningRole) {
@@ -84,7 +78,7 @@ export function getCallerIdBannerCopy(status: CallerIdStatus): CallerIdBannerCop
       return {
         visible: true,
         nextStep,
-        title: 'Enable Vendor Caller ID',
+        title: 'Enable Caller ID',
         description:
           'Open Settings → Phone → Call Blocking & Identification and turn on Plamani.',
         actionLabel: 'Allow Caller ID',
@@ -93,28 +87,27 @@ export function getCallerIdBannerCopy(status: CallerIdStatus): CallerIdBannerCop
       return {
         visible: true,
         nextStep,
-        title: 'Enable Vendor Caller ID',
-        description: !status.hasContactsPermission
-          ? 'Allow Contacts, Phone, and Call Log permissions to merge saved contacts and identify vendor calls.'
-          : 'Allow Phone & Call Log access so Plamani detects incoming & outgoing calls even when closed.',
+        title: 'Enable Caller ID',
+        description:
+          'Allow Phone & Call Log access so Plamani detects incoming & outgoing calls and logs call history.',
         actionLabel: 'Allow Caller ID',
       };
     case 'role':
       return {
         visible: true,
         nextStep,
-        title: 'Enable Vendor Caller ID',
+        title: 'Enable Caller ID',
         description:
-          'Set Plamani as your Caller ID & Spam app to identify unknown vendor calls immediately.',
+          'Set Plamani as your Caller ID & Spam app to identify saved contacts immediately.',
         actionLabel: 'Allow Caller ID',
       };
     case 'overlay':
       return {
         visible: true,
         nextStep,
-        title: 'Enable Vendor Caller ID',
+        title: 'Enable Caller ID',
         description:
-          'Allow "Display over other apps" so vendor details and last call notes pop up during rings.',
+          'Allow "Display over other apps" so contact details and call notes pop up during rings.',
         actionLabel: 'Allow Caller ID',
       };
   }
@@ -125,30 +118,22 @@ async function requestRuntimePermissionsUnified(): Promise<{
   canAskAgain: boolean;
 }> {
   if (Platform.OS !== 'android') {
-    const contacts = await Contacts.requestPermissionsAsync();
     return {
-      granted: contacts.status === 'granted',
-      canAskAgain: contacts.canAskAgain !== false,
+      granted: true,
+      canAskAgain: true,
     };
   }
 
   const status = await CallerIdBridge.getStatus();
   if (status.isSupported) {
     const nativeRes = await CallerIdBridge.requestRuntimePermissions();
-    if (nativeRes.granted || !nativeRes.canAskAgain) {
-      return {
-        granted: nativeRes.granted,
-        canAskAgain: nativeRes.canAskAgain,
-      };
-    }
     return {
       granted: nativeRes.granted,
       canAskAgain: nativeRes.canAskAgain,
     };
   }
 
-  // Fallback for Expo Go / environments without CallerIdModule linked
-  const contacts = await Contacts.requestPermissionsAsync();
+  // Fallback for environments without CallerIdModule linked
   const results = await PermissionsAndroid.requestMultiple([
     PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE,
     PermissionsAndroid.PERMISSIONS.READ_CALL_LOG,
@@ -159,13 +144,12 @@ async function requestRuntimePermissionsUnified(): Promise<{
     results[PermissionsAndroid.PERMISSIONS.READ_CALL_LOG] ===
       PermissionsAndroid.RESULTS.GRANTED;
   const canAskAgain =
-    contacts.canAskAgain !== false &&
     results[PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE] !==
       PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN &&
     results[PermissionsAndroid.PERMISSIONS.READ_CALL_LOG] !==
       PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN;
   return {
-    granted: contacts.status === 'granted' && phoneOk,
+    granted: phoneOk,
     canAskAgain,
   };
 }
@@ -199,7 +183,7 @@ export async function runOnboardingPermissionChain(): Promise<OnboardingPermissi
       granted: false,
       canAskAgain: runtimeResult.canAskAgain,
       errorMessage:
-        'Contacts, Phone, and Call Log permissions are required to identify vendor calls and sync call history.',
+        'Phone and Call Log permissions are required to identify incoming/outgoing calls and log call history for your saved contacts.',
     };
   }
 

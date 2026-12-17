@@ -265,9 +265,9 @@ export const EditProfileScreen: React.FC<Props> = ({ navigation }) => {
             />
 
             <View style={styles.servicesSection}>
-              <Text style={styles.servicesLabel}>Services / Capabilities</Text>
+              <Text style={styles.servicesLabel}>Business Role / Services</Text>
               <Text style={styles.servicesHelper}>
-                Add what your business manufactures or supplies.
+                Add your role, specialty, or services you offer.
               </Text>
 
               <View style={styles.servicesBox}>
@@ -281,7 +281,7 @@ export const EditProfileScreen: React.FC<Props> = ({ navigation }) => {
                 ))}
                 <View style={styles.serviceInputRow}>
                   <TextInput
-                    placeholder="e.g., CNC Machining, Packaging, Bolts"
+                    placeholder="e.g., Clinic, Wholesale, Plumbing, Freelance"
                     placeholderTextColor={theme.colors.textOutline}
                     style={styles.serviceInput}
                     value={serviceDraft}

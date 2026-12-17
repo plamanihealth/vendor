@@ -88,7 +88,6 @@ export interface ApiVendorDto {
   name: string;
   companyName: string | null;
   memoryTag: string | null;
-  category: string | null;
   phoneRaw: string;
   phoneE164: string;
   phoneInt64: string;
@@ -98,6 +97,8 @@ export interface ApiVendorDto {
   updatedAt: string;
 }
 
+import type { FollowUpStatus } from '../models/CallLog';
+
 export interface ApiVendorNoteDto {
   id: string;
   userId: string;
@@ -105,6 +106,8 @@ export interface ApiVendorNoteDto {
   callLogId: string | null;
   content: string;
   notedAt: string;
+  followUpAt: string | null;
+  followUpStatus: FollowUpStatus | null;
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -115,7 +118,7 @@ export interface ApiCallLogDto {
   userId: string;
   vendorId: string;
   osCallKey: string | null;
-  direction: 'INCOMING' | 'OUTGOING' | 'MISSED';
+  direction: 'INCOMING' | 'OUTGOING' | 'MISSED' | 'MANUAL';
   durationSeconds: number;
   calledAt: string;
   deletedAt: string | null;
@@ -287,7 +290,6 @@ export async function pushVendorsSync(
       name: string;
       companyName?: string | null;
       memoryTag?: string | null;
-      category?: string | null;
       phoneRaw: string;
     }>
   >
@@ -333,7 +335,7 @@ export async function pushCallLogsSync(
     SyncMutationRequest<{
       vendorId: string;
       osCallKey?: string | null;
-      direction: 'INCOMING' | 'OUTGOING' | 'MISSED';
+      direction: 'INCOMING' | 'OUTGOING' | 'MISSED' | 'MANUAL';
       durationSeconds: number;
       calledAt: string;
     }>
@@ -370,6 +372,8 @@ export async function pushNotesSync(
       callLogId?: string | null;
       content: string;
       notedAt: string;
+      followUpAt?: string | null;
+      followUpStatus?: FollowUpStatus | null;
     }>
   >
 ): Promise<SyncPushResponseDto> {

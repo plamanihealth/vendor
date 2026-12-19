@@ -7,7 +7,7 @@ export type FollowUpStatus = 'PENDING' | 'DONE' | 'CLEARED';
 
 export interface CallLogNote {
   id: string;
-  vendorId?: string;
+  contactId: string | null;
   callLogId?: string | null;
   text: string;
   timestamp: string;
@@ -21,7 +21,7 @@ export interface CallLogNote {
 
 export interface CallLogEntry {
   id: string;
-  vendorId: string;
+  contactId: string;
   osCallKey?: string | null;
   direction: CallDirection;
   durationSeconds?: number;
@@ -39,7 +39,8 @@ export interface CallLogEntry {
 
 export interface FollowUpItem {
   noteId: string;
-  vendorId: string;
+  contactId: string | null;
+  isStandalone: boolean;
   contactName: string;
   contactPhone: string;
   memoryTag?: string;

@@ -1,12 +1,12 @@
-import type { ApiVendorDto } from '../api/client';
+import type { ApiContactDto } from '../api/client';
 import type { SyncStatus } from '../models/User';
 import type {
   CallDirection,
-  CreateVendorInput,
-  UpdateVendorInput,
-  Vendor,
+  CreateContactInput,
+  MyContact,
+  UpdateContactInput,
 } from '../models/Vendor';
-import { mergeVendorWithOwnerProfile } from '../utils/contactMerge';
+import { mergeContactWithOwnerProfile } from '../utils/contactMerge';
 import {
   formatDateGroupFromIso,
   formatTimeLabelFromIso,
@@ -35,7 +35,7 @@ export interface CallerDirectoryEntry {
   phoneDisplay: string;
 }
 
-interface RawVendorRow {
+interface RawContactRow {
   id: string;
   user_id: string;
   name: string;
@@ -71,11 +71,11 @@ function parseServicesJson(raw: string): string[] {
   return [];
 }
 
-function mapVendorRow(
-  row: RawVendorRow,
+function mapContactRow(
+  row: RawContactRow,
   index: number,
   latestCall?: { direction: string; called_at: string } | null
-): Vendor {
+): MyContact {
   const tone =
     row.avatar_tone === 'secondary' ||
     row.avatar_tone === 'tertiary' ||
@@ -129,39 +129,39 @@ function mapVendorRow(
   };
 }
 
-export class DuplicateVendorPhoneError extends Error {
-  public readonly existingVendorName: string;
+export class DuplicateContactPhoneError extends Error {
+  public readonly existingContactName: string;
 
-  constructor(existingVendorName: string) {
-    super(`This phone number is already saved for ${existingVendorName}.`);
-    this.name = 'DuplicateVendorPhoneError';
-    this.existingVendorName = existingVendorName;
+  constructor(existingContactName: string) {
+    super(`This phone number is already saved for ${existingContactName}.`);
+    this.name = 'DuplicateContactPhoneError';
+    this.existingContactName = existingContactName;
   }
 }
 
-async function assertUniqueActiveVendorPhone(
+async function assertUniqueActiveContactPhone(
   txn: {
     getFirstAsync: <T>(source: string, ...params: (string | number | null)[]) => Promise<T | null>;
   },
   userId: string,
   phoneInt64Num: number,
-  excludeVendorId?: string
+  excludeContactId?: string
 ): Promise<void> {
   if (phoneInt64Num <= 0) {
     return;
   }
 
-  const duplicate = excludeVendorId
+  const duplicate = excludeContactId
     ? await txn.getFirstAsync<{ id: string; name: string }>(
-        `SELECT id, name FROM vendors
+        `SELECT id, name FROM my_contacts
          WHERE user_id = ? AND phone_int64 = ? AND id != ? AND deleted_at IS NULL
          LIMIT 1`,
         userId,
         phoneInt64Num,
-        excludeVendorId
+        excludeContactId
       )
     : await txn.getFirstAsync<{ id: string; name: string }>(
-        `SELECT id, name FROM vendors
+        `SELECT id, name FROM my_contacts
          WHERE user_id = ? AND phone_int64 = ? AND deleted_at IS NULL
          LIMIT 1`,
         userId,
@@ -169,12 +169,12 @@ async function assertUniqueActiveVendorPhone(
       );
 
   if (duplicate) {
-    throw new DuplicateVendorPhoneError(duplicate.name);
+    throw new DuplicateContactPhoneError(duplicate.name);
   }
 }
 
-export const vendorRepo = {
-  async getActiveVendors(userId?: string): Promise<Vendor[]> {
+export const contactRepo = {
+  async getActiveContacts(userId?: string): Promise<MyContact[]> {
     const db = await getDatabase();
     let scopedUserId = userId;
     if (scopedUserId === undefined) {
@@ -187,19 +187,19 @@ export const vendorRepo = {
       return [];
     }
 
-    const rows = await db.getAllAsync<RawVendorRow>(
-      `SELECT * FROM vendors
+    const rows = await db.getAllAsync<RawContactRow>(
+      `SELECT * FROM my_contacts
        WHERE user_id = ? AND deleted_at IS NULL
        ORDER BY updated_at DESC, name ASC`,
       scopedUserId
     );
 
     const callRows = await db.getAllAsync<{
-      vendor_id: string;
+      contact_id: string;
       direction: string;
       called_at: string;
     }>(
-      `SELECT vendor_id, direction, called_at
+      `SELECT contact_id, direction, called_at
        FROM call_logs
        WHERE user_id = ? AND deleted_at IS NULL AND direction != 'MANUAL'
        ORDER BY called_at DESC`,
@@ -208,25 +208,47 @@ export const vendorRepo = {
 
     const latestCallMap = new Map<string, { direction: string; called_at: string }>();
     for (const c of callRows) {
-      if (!latestCallMap.has(c.vendor_id)) {
-        latestCallMap.set(c.vendor_id, { direction: c.direction, called_at: c.called_at });
+      if (!latestCallMap.has(c.contact_id)) {
+        latestCallMap.set(c.contact_id, { direction: c.direction, called_at: c.called_at });
       }
     }
 
     return rows.map((row, index) => {
       const latestCall = latestCallMap.get(row.id) ?? null;
-      return mapVendorRow(row, index, latestCall);
+      return mapContactRow(row, index, latestCall);
     });
   },
 
-  async findVendorByPhoneInt64(phoneInt64: string): Promise<Vendor | null> {
+  async getSoftDeletedContacts(userId?: string): Promise<MyContact[]> {
+    const db = await getDatabase();
+    let scopedUserId = userId;
+    if (scopedUserId === undefined) {
+      const profileRow = await db.getFirstAsync<{ id: string }>(
+        'SELECT id FROM user_profile LIMIT 1'
+      );
+      scopedUserId = profileRow?.id ?? '';
+    }
+    if (!scopedUserId) {
+      return [];
+    }
+
+    const rows = await db.getAllAsync<RawContactRow>(
+      `SELECT * FROM my_contacts
+       WHERE user_id = ? AND deleted_at IS NOT NULL
+       ORDER BY deleted_at DESC, updated_at DESC, name ASC`,
+      scopedUserId
+    );
+    return rows.map((row, index) => mapContactRow(row, index, null));
+  },
+
+  async findContactByPhoneInt64(phoneInt64: string): Promise<MyContact | null> {
     const numeric = Number(phoneInt64);
     if (!Number.isFinite(numeric)) {
       return null;
     }
     const db = await getDatabase();
-    const row = await db.getFirstAsync<RawVendorRow>(
-      `SELECT * FROM vendors
+    const row = await db.getFirstAsync<RawContactRow>(
+      `SELECT * FROM my_contacts
        WHERE phone_int64 = ? AND deleted_at IS NULL
        LIMIT 1`,
       numeric
@@ -235,17 +257,17 @@ export const vendorRepo = {
       return null;
     }
     const latestCall = await db.getFirstAsync<{ direction: string; called_at: string }>(
-      `SELECT direction, called_at FROM call_logs WHERE vendor_id = ? AND deleted_at IS NULL AND direction != 'MANUAL' ORDER BY called_at DESC LIMIT 1`,
+      `SELECT direction, called_at FROM call_logs WHERE contact_id = ? AND deleted_at IS NULL AND direction != 'MANUAL' ORDER BY called_at DESC LIMIT 1`,
       row.id
     );
-    return mapVendorRow(row, 0, latestCall);
+    return mapContactRow(row, 0, latestCall);
   },
 
-  async createVendorLocally(
+  async createContactLocally(
     userId: string,
-    input: CreateVendorInput,
+    input: CreateContactInput,
     currentCount: number
-  ): Promise<Vendor> {
+  ): Promise<MyContact> {
     const normalized = normalizePhoneNumber(input.phone);
     const trimmedName = input.name.trim();
     const trimmedTag = input.memoryTag?.trim() ?? '';
@@ -253,21 +275,21 @@ export const vendorRepo = {
     const memoryTag = trimmedTag.length > 0 ? trimmedTag : null;
     const services = input.services && input.services.length > 0 ? input.services : [];
     const avatarTone = getAvatarToneForIndex(currentCount);
-    const vendorId = generateUuid();
+    const contactId = generateUuid();
     const now = new Date().toISOString();
     const phoneInt64Num = Number(normalized.int64String || '0');
 
     await runWriteTransaction(async (txn) => {
-      await assertUniqueActiveVendorPhone(txn, userId, phoneInt64Num);
+      await assertUniqueActiveContactPhone(txn, userId, phoneInt64Num);
 
       await txn.runAsync(
-        `INSERT INTO vendors (
+        `INSERT INTO my_contacts (
            id, user_id, name, company_name, memory_tag,
            phone_raw, phone_e164, phone_int64, services_json,
            last_note_snippet, avatar_tone, location, payment_terms,
            sync_status, deleted_at, created_at, updated_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, 'PENDING', NULL, ?, ?)`,
-        vendorId,
+        contactId,
         userId,
         trimmedName,
         companyName,
@@ -282,11 +304,11 @@ export const vendorRepo = {
       );
 
       await enqueueOutboxEvent(txn, {
-        entityType: 'VENDOR',
-        entityId: vendorId,
+        entityType: 'CONTACT',
+        entityId: contactId,
         operation: 'CREATE',
         payload: {
-          id: vendorId,
+          id: contactId,
           clientUpdatedAt: now,
           payload: {
             name: trimmedName,
@@ -304,7 +326,7 @@ export const vendorRepo = {
     });
 
     return {
-      id: vendorId,
+      id: contactId,
       userId,
       name: trimmedName,
       company: companyName ?? '',
@@ -325,14 +347,14 @@ export const vendorRepo = {
     };
   },
 
-  async updateVendorLocally(
-    vendorId: string,
-    input: UpdateVendorInput
-  ): Promise<Vendor | null> {
+  async updateContactLocally(
+    contactId: string,
+    input: UpdateContactInput
+  ): Promise<MyContact | null> {
     const db = await getDatabase();
-    const existingRow = await db.getFirstAsync<RawVendorRow>(
-      'SELECT * FROM vendors WHERE id = ? AND deleted_at IS NULL LIMIT 1',
-      vendorId
+    const existingRow = await db.getFirstAsync<RawContactRow>(
+      'SELECT * FROM my_contacts WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+      contactId
     );
     if (!existingRow) {
       return null;
@@ -348,15 +370,15 @@ export const vendorRepo = {
     const phoneInt64Num = Number(normalized.int64String || '0');
 
     await runWriteTransaction(async (txn) => {
-      await assertUniqueActiveVendorPhone(
+      await assertUniqueActiveContactPhone(
         txn,
         existingRow.user_id,
         phoneInt64Num,
-        vendorId
+        contactId
       );
 
       await txn.runAsync(
-        `UPDATE vendors
+        `UPDATE my_contacts
          SET name = ?,
              memory_tag = ?,
              phone_raw = ?,
@@ -371,15 +393,15 @@ export const vendorRepo = {
         normalized.e164,
         phoneInt64Num,
         now,
-        vendorId
+        contactId
       );
 
       await enqueueOutboxEvent(txn, {
-        entityType: 'VENDOR',
-        entityId: vendorId,
+        entityType: 'CONTACT',
+        entityId: contactId,
         operation: 'UPDATE',
         payload: {
-          id: vendorId,
+          id: contactId,
           clientUpdatedAt: now,
           payload: {
             name: trimmedName,
@@ -396,69 +418,158 @@ export const vendorRepo = {
       await dbWrite.runAsync('PRAGMA wal_checkpoint(PASSIVE);');
     });
 
-    const updatedRow = await db.getFirstAsync<RawVendorRow>(
-      'SELECT * FROM vendors WHERE id = ? LIMIT 1',
-      vendorId
+    const updatedRow = await db.getFirstAsync<RawContactRow>(
+      'SELECT * FROM my_contacts WHERE id = ? LIMIT 1',
+      contactId
     );
     const latestCall = await db.getFirstAsync<{ direction: string; called_at: string }>(
-      `SELECT direction, called_at FROM call_logs WHERE vendor_id = ? AND deleted_at IS NULL AND direction != 'MANUAL' ORDER BY called_at DESC LIMIT 1`,
-      vendorId
+      `SELECT direction, called_at FROM call_logs WHERE contact_id = ? AND deleted_at IS NULL AND direction != 'MANUAL' ORDER BY called_at DESC LIMIT 1`,
+      contactId
     );
-    return updatedRow ? mapVendorRow(updatedRow, 0, latestCall) : null;
+    return updatedRow ? mapContactRow(updatedRow, 0, latestCall) : null;
   },
 
-  async softDeleteVendorsLocally(vendorIds: string[]): Promise<void> {
-    if (vendorIds.length === 0) {
+  async softDeleteContactsLocally(contactIds: string[]): Promise<void> {
+    if (contactIds.length === 0) {
       return;
     }
     const now = new Date().toISOString();
-    const placeholders = vendorIds.map(() => '?').join(', ');
+    const placeholders = contactIds.map(() => '?').join(', ');
 
     await runWriteTransaction(async (txn) => {
-      const existingLogs = await txn.getAllAsync<{ id: string }>(
-        `SELECT id FROM call_logs WHERE vendor_id IN (${placeholders})`,
-        ...vendorIds
+      const rows = await txn.getAllAsync<RawContactRow>(
+        `SELECT * FROM my_contacts WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
+        ...contactIds
       );
-      const existingNotes = await txn.getAllAsync<{ id: string }>(
-        `SELECT id FROM vendor_notes WHERE vendor_id IN (${placeholders})`,
-        ...vendorIds
+      if (rows.length === 0) {
+        return;
+      }
+
+      await txn.runAsync(
+        `UPDATE my_contacts
+         SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
+         WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
+        now,
+        now,
+        ...contactIds
       );
 
-      for (const vendorId of vendorIds) {
+      for (const row of rows) {
         await txn.runAsync(
-          `UPDATE vendors
-           SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
-           WHERE id = ? AND deleted_at IS NULL`,
-          now,
-          now,
-          vendorId
+          `DELETE FROM sync_outbox WHERE entity_type = 'CONTACT' AND entity_id = ?`,
+          row.id
         );
 
-        await txn.runAsync(
-          `UPDATE call_logs
-           SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
-           WHERE vendor_id = ? AND deleted_at IS NULL`,
-          now,
-          now,
-          vendorId
-        );
+        await enqueueOutboxEvent(txn, {
+          entityType: 'CONTACT',
+          entityId: row.id,
+          operation: 'UPDATE',
+          payload: {
+            id: row.id,
+            clientUpdatedAt: now,
+            payload: {
+              name: row.name,
+              companyName: row.company_name,
+              memoryTag: row.memory_tag,
+              phoneRaw: row.phone_raw,
+              deletedAt: now,
+            },
+          },
+          createdAt: now,
+        });
+      }
+    });
 
-        await txn.runAsync(
-          `UPDATE vendor_notes
-           SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
-           WHERE vendor_id = ? AND deleted_at IS NULL`,
-          now,
-          now,
-          vendorId
-        );
+    await runSerializedDbWrite(async (dbWrite) => {
+      await dbWrite.runAsync('PRAGMA wal_checkpoint(PASSIVE);');
+    });
+  },
 
-        // Remove superseded pending outbox events for this vendor before enqueueing DELETE
-        await txn.runAsync(
-          `DELETE FROM sync_outbox WHERE entity_type = 'VENDOR' AND entity_id = ?`,
-          vendorId
+  async recoverContactsLocally(contactIds: string[]): Promise<void> {
+    if (contactIds.length === 0) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const placeholders = contactIds.map(() => '?').join(', ');
+
+    await runWriteTransaction(async (txn) => {
+      const rows = await txn.getAllAsync<RawContactRow>(
+        `SELECT * FROM my_contacts WHERE id IN (${placeholders}) AND deleted_at IS NOT NULL`,
+        ...contactIds
+      );
+      if (rows.length === 0) {
+        return;
+      }
+
+      for (const row of rows) {
+        await assertUniqueActiveContactPhone(
+          txn,
+          row.user_id,
+          row.phone_int64,
+          row.id
         );
       }
 
+      await txn.runAsync(
+        `UPDATE my_contacts
+         SET deleted_at = NULL, sync_status = 'PENDING', updated_at = ?
+         WHERE id IN (${placeholders}) AND deleted_at IS NOT NULL`,
+        now,
+        ...contactIds
+      );
+
+      for (const row of rows) {
+        await txn.runAsync(
+          `DELETE FROM sync_outbox WHERE entity_type = 'CONTACT' AND entity_id = ?`,
+          row.id
+        );
+
+        await enqueueOutboxEvent(txn, {
+          entityType: 'CONTACT',
+          entityId: row.id,
+          operation: 'UPDATE',
+          payload: {
+            id: row.id,
+            clientUpdatedAt: now,
+            payload: {
+              name: row.name,
+              companyName: row.company_name,
+              memoryTag: row.memory_tag,
+              phoneRaw: row.phone_raw,
+              deletedAt: null,
+            },
+          },
+          createdAt: now,
+        });
+      }
+    });
+
+    await runSerializedDbWrite(async (dbWrite) => {
+      await dbWrite.runAsync('PRAGMA wal_checkpoint(PASSIVE);');
+    });
+  },
+
+  async permanentlyDeleteContactsLocally(contactIds: string[]): Promise<void> {
+    if (contactIds.length === 0) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const placeholders = contactIds.map(() => '?').join(', ');
+
+    await runWriteTransaction(async (txn) => {
+      const existingLogs = await txn.getAllAsync<{ id: string }>(
+        `SELECT id FROM call_logs WHERE contact_id IN (${placeholders})`,
+        ...contactIds
+      );
+      const existingNotes = await txn.getAllAsync<{ id: string }>(
+        `SELECT id FROM contact_notes WHERE contact_id IN (${placeholders})`,
+        ...contactIds
+      );
+
+      await txn.runAsync(
+        `DELETE FROM sync_outbox WHERE entity_type = 'CONTACT' AND entity_id IN (${placeholders})`,
+        ...contactIds
+      );
       if (existingLogs.length > 0) {
         const logPlaceholders = existingLogs.map(() => '?').join(', ');
         await txn.runAsync(
@@ -466,7 +577,6 @@ export const vendorRepo = {
           ...existingLogs.map((l) => l.id)
         );
       }
-
       if (existingNotes.length > 0) {
         const notePlaceholders = existingNotes.map(() => '?').join(', ');
         await txn.runAsync(
@@ -475,13 +585,27 @@ export const vendorRepo = {
         );
       }
 
-      for (const vendorId of vendorIds) {
+      // Hard-delete linked call logs, linked notes (never standalone contact_id IS NULL), and contact rows.
+      await txn.runAsync(
+        `DELETE FROM contact_notes WHERE contact_id IN (${placeholders})`,
+        ...contactIds
+      );
+      await txn.runAsync(
+        `DELETE FROM call_logs WHERE contact_id IN (${placeholders})`,
+        ...contactIds
+      );
+      await txn.runAsync(
+        `DELETE FROM my_contacts WHERE id IN (${placeholders})`,
+        ...contactIds
+      );
+
+      for (const contactId of contactIds) {
         await enqueueOutboxEvent(txn, {
-          entityType: 'VENDOR',
-          entityId: vendorId,
+          entityType: 'CONTACT',
+          entityId: contactId,
           operation: 'DELETE',
           payload: {
-            id: vendorId,
+            id: contactId,
             clientUpdatedAt: now,
           },
           createdAt: now,
@@ -494,23 +618,23 @@ export const vendorRepo = {
     });
   },
 
-  async hardDeleteSyncedVendors(vendorIds: string[]): Promise<void> {
-    if (vendorIds.length === 0) {
+  async hardDeleteSyncedContacts(contactIds: string[]): Promise<void> {
+    if (contactIds.length === 0) {
       return;
     }
-    const placeholders = vendorIds.map(() => '?').join(', ');
+    const placeholders = contactIds.map(() => '?').join(', ');
     await runWriteTransaction(async (txn) => {
       await txn.runAsync(
-        `DELETE FROM vendor_notes WHERE vendor_id IN (${placeholders})`,
-        ...vendorIds
+        `DELETE FROM contact_notes WHERE contact_id IN (${placeholders})`,
+        ...contactIds
       );
       await txn.runAsync(
-        `DELETE FROM call_logs WHERE vendor_id IN (${placeholders})`,
-        ...vendorIds
+        `DELETE FROM call_logs WHERE contact_id IN (${placeholders})`,
+        ...contactIds
       );
       await txn.runAsync(
-        `DELETE FROM vendors WHERE id IN (${placeholders})`,
-        ...vendorIds
+        `DELETE FROM my_contacts WHERE id IN (${placeholders})`,
+        ...contactIds
       );
     });
     await runSerializedDbWrite(async (dbWrite) => {
@@ -518,11 +642,11 @@ export const vendorRepo = {
     });
   },
 
-  async reconcileWithServerVendorIds(activeServerIds: string[]): Promise<void> {
+  async reconcileWithServerContactIds(activeServerIds: string[]): Promise<void> {
     const idSet = new Set(activeServerIds);
     await runWriteTransaction(async (txn) => {
       const localSynced = await txn.getAllAsync<{ id: string }>(
-        `SELECT id FROM vendors WHERE sync_status != 'PENDING'`
+        `SELECT id FROM my_contacts WHERE sync_status != 'PENDING' AND deleted_at IS NULL`
       );
       const staleIds = localSynced
         .map((row) => row.id)
@@ -532,15 +656,15 @@ export const vendorRepo = {
       }
       const placeholders = staleIds.map(() => '?').join(', ');
       const staleLogs = await txn.getAllAsync<{ id: string }>(
-        `SELECT id FROM call_logs WHERE vendor_id IN (${placeholders})`,
+        `SELECT id FROM call_logs WHERE contact_id IN (${placeholders})`,
         ...staleIds
       );
       const staleNotes = await txn.getAllAsync<{ id: string }>(
-        `SELECT id FROM vendor_notes WHERE vendor_id IN (${placeholders})`,
+        `SELECT id FROM contact_notes WHERE contact_id IN (${placeholders})`,
         ...staleIds
       );
       await txn.runAsync(
-        `DELETE FROM sync_outbox WHERE entity_type = 'VENDOR' AND entity_id IN (${placeholders})`,
+        `DELETE FROM sync_outbox WHERE entity_type = 'CONTACT' AND entity_id IN (${placeholders})`,
         ...staleIds
       );
       if (staleLogs.length > 0) {
@@ -558,28 +682,28 @@ export const vendorRepo = {
         );
       }
       await txn.runAsync(
-        `DELETE FROM vendor_notes WHERE vendor_id IN (${placeholders})`,
+        `DELETE FROM contact_notes WHERE contact_id IN (${placeholders})`,
         ...staleIds
       );
       await txn.runAsync(
-        `DELETE FROM call_logs WHERE vendor_id IN (${placeholders})`,
+        `DELETE FROM call_logs WHERE contact_id IN (${placeholders})`,
         ...staleIds
       );
       await txn.runAsync(
-        `DELETE FROM vendors WHERE id IN (${placeholders})`,
+        `DELETE FROM my_contacts WHERE id IN (${placeholders})`,
         ...staleIds
       );
     });
   },
 
-  async upsertVendorsFromServer(serverVendors: ApiVendorDto[]): Promise<void> {
-    if (serverVendors.length === 0) {
+  async upsertContactsFromServer(serverContacts: ApiContactDto[]): Promise<void> {
+    if (serverContacts.length === 0) {
       return;
     }
 
     await runWriteTransaction(async (txn) => {
-      for (let i = 0; i < serverVendors.length; i += 1) {
-        const dto = serverVendors[i];
+      for (let i = 0; i < serverContacts.length; i += 1) {
+        const dto = serverContacts[i];
         const phoneInt64Num = Number(dto.phoneInt64 || '0');
         const tone = getAvatarToneForIndex(i);
         const ownerName = dto.ownerProfile?.name ?? null;
@@ -588,7 +712,7 @@ export const vendorRepo = {
         const ownerAvatar = dto.ownerProfile?.avatarUrl ?? null;
 
         await txn.runAsync(
-          `INSERT INTO vendors (
+          `INSERT INTO my_contacts (
              id, user_id, name, company_name, memory_tag,
              phone_raw, phone_e164, phone_int64, services_json,
              last_note_snippet, avatar_tone, location, payment_terms,
@@ -610,7 +734,7 @@ export const vendorRepo = {
              sync_status = 'SYNCED',
              deleted_at = excluded.deleted_at,
              updated_at = excluded.updated_at
-           WHERE vendors.sync_status != 'PENDING'`,
+           WHERE my_contacts.sync_status != 'PENDING'`,
           dto.id,
           dto.userId,
           dto.name,
@@ -636,20 +760,20 @@ export const vendorRepo = {
     });
   },
 
-  async syncServerOwnerProfiles(serverVendors: ApiVendorDto[]): Promise<void> {
-    if (serverVendors.length === 0) {
+  async syncServerOwnerProfiles(serverContacts: ApiContactDto[]): Promise<void> {
+    if (serverContacts.length === 0) {
       return;
     }
 
     await runWriteTransaction(async (txn) => {
-      for (const dto of serverVendors) {
+      for (const dto of serverContacts) {
         const ownerName = dto.ownerProfile?.name ?? null;
         const ownerCompany = dto.ownerProfile?.companyName ?? null;
         const ownerServicesJson = JSON.stringify(dto.ownerProfile?.services ?? []);
         const ownerAvatar = dto.ownerProfile?.avatarUrl ?? null;
 
         await txn.runAsync(
-          `UPDATE vendors
+          `UPDATE my_contacts
            SET owner_name = ?,
                owner_company_name = ?,
                owner_services_json = ?,
@@ -665,14 +789,14 @@ export const vendorRepo = {
     });
   },
 
-  async markVendorsSynced(ids: string[]): Promise<void> {
+  async markContactsSynced(ids: string[]): Promise<void> {
     if (ids.length === 0) {
       return;
     }
     const placeholders = ids.map(() => '?').join(', ');
     await runSerializedDbWrite(async (db) => {
       await db.runAsync(
-        `UPDATE vendors SET sync_status = 'SYNCED' WHERE id IN (${placeholders})`,
+        `UPDATE my_contacts SET sync_status = 'SYNCED' WHERE id IN (${placeholders})`,
         ...ids
       );
     });
@@ -691,20 +815,20 @@ export const vendorRepo = {
       return [];
     }
 
-    const rows = await db.getAllAsync<RawVendorRow>(
+    const rows = await db.getAllAsync<RawContactRow>(
       `SELECT *
-       FROM vendors
+       FROM my_contacts
        WHERE user_id = ? AND deleted_at IS NULL AND phone_int64 > 0`,
       scopedUserId
     );
 
     const callRows = await db.getAllAsync<{
-      vendor_id: string;
+      contact_id: string;
       direction: string;
       duration_seconds: number;
       called_at: string;
     }>(
-      `SELECT vendor_id, direction, duration_seconds, called_at
+      `SELECT contact_id, direction, duration_seconds, called_at
        FROM call_logs
        WHERE user_id = ? AND deleted_at IS NULL AND direction != 'MANUAL'
        ORDER BY called_at DESC`,
@@ -713,7 +837,7 @@ export const vendorRepo = {
 
     const latestCallSummaryMap = new Map<string, string>();
     for (const c of callRows) {
-      if (latestCallSummaryMap.has(c.vendor_id)) {
+      if (latestCallSummaryMap.has(c.contact_id)) {
         continue;
       }
       const dateGroup = formatDateGroupFromIso(c.called_at);
@@ -730,13 +854,13 @@ export const vendorRepo = {
           : c.duration_seconds > 0
             ? `${Math.floor(c.duration_seconds / 60)}m ${c.duration_seconds % 60}s`
             : 'Connected';
-      latestCallSummaryMap.set(c.vendor_id, `${dayLabel} • ${statusText}`);
+      latestCallSummaryMap.set(c.contact_id, `${dayLabel} • ${statusText}`);
     }
 
     return rows
       .map((row, index) => {
-        const mappedVendor = mapVendorRow(row, index, null);
-        const merged = mergeVendorWithOwnerProfile(mappedVendor);
+        const mappedContact = mapContactRow(row, index, null);
+        const merged = mergeContactWithOwnerProfile(mappedContact);
         const phoneInt64Str = String(row.phone_int64);
         return {
           id: row.id,

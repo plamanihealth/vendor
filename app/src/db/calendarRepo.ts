@@ -3,7 +3,7 @@ import { getDatabase, runSerializedDbWrite } from './database';
 export interface FollowUpCalendarMapping {
   noteId: string;
   userId: string;
-  vendorId: string;
+  contactId: string | null;
   calendarId: string;
   calendarEventId: string;
   syncedFollowUpAt: string;
@@ -13,7 +13,7 @@ export interface FollowUpCalendarMapping {
 interface RawCalendarMappingRow {
   note_id: string;
   user_id: string;
-  vendor_id: string;
+  contact_id: string | null;
   calendar_id: string;
   calendar_event_id: string;
   synced_follow_up_at: string;
@@ -24,7 +24,7 @@ function mapRow(row: RawCalendarMappingRow): FollowUpCalendarMapping {
   return {
     noteId: row.note_id,
     userId: row.user_id,
-    vendorId: row.vendor_id,
+    contactId: row.contact_id,
     calendarId: row.calendar_id,
     calendarEventId: row.calendar_event_id,
     syncedFollowUpAt: row.synced_follow_up_at,
@@ -47,7 +47,7 @@ export const calendarRepo = {
     }
 
     const rows = await db.getAllAsync<RawCalendarMappingRow>(
-      `SELECT note_id, user_id, vendor_id, calendar_id, calendar_event_id, synced_follow_up_at, updated_at
+      `SELECT note_id, user_id, contact_id, calendar_id, calendar_event_id, synced_follow_up_at, updated_at
        FROM follow_up_calendar_events
        WHERE user_id = ?`,
       scopedUserId
@@ -58,7 +58,7 @@ export const calendarRepo = {
   async getMappingByNoteId(noteId: string): Promise<FollowUpCalendarMapping | null> {
     const db = await getDatabase();
     const row = await db.getFirstAsync<RawCalendarMappingRow>(
-      `SELECT note_id, user_id, vendor_id, calendar_id, calendar_event_id, synced_follow_up_at, updated_at
+      `SELECT note_id, user_id, contact_id, calendar_id, calendar_event_id, synced_follow_up_at, updated_at
        FROM follow_up_calendar_events
        WHERE note_id = ?
        LIMIT 1`,
@@ -67,19 +67,19 @@ export const calendarRepo = {
     return row ? mapRow(row) : null;
   },
 
-  async getMappingsByVendorIds(
-    vendorIds: string[]
+  async getMappingsByContactIds(
+    contactIds: string[]
   ): Promise<FollowUpCalendarMapping[]> {
-    if (vendorIds.length === 0) {
+    if (contactIds.length === 0) {
       return [];
     }
     const db = await getDatabase();
-    const placeholders = vendorIds.map(() => '?').join(', ');
+    const placeholders = contactIds.map(() => '?').join(', ');
     const rows = await db.getAllAsync<RawCalendarMappingRow>(
-      `SELECT note_id, user_id, vendor_id, calendar_id, calendar_event_id, synced_follow_up_at, updated_at
+      `SELECT note_id, user_id, contact_id, calendar_id, calendar_event_id, synced_follow_up_at, updated_at
        FROM follow_up_calendar_events
-       WHERE vendor_id IN (${placeholders})`,
-      ...vendorIds
+       WHERE contact_id IN (${placeholders})`,
+      ...contactIds
     );
     return rows.map(mapRow);
   },
@@ -87,7 +87,7 @@ export const calendarRepo = {
   async upsertMapping(params: {
     noteId: string;
     userId: string;
-    vendorId: string;
+    contactId: string | null;
     calendarId: string;
     calendarEventId: string;
     syncedFollowUpAt: string;
@@ -96,7 +96,7 @@ export const calendarRepo = {
     await runSerializedDbWrite(async (db) => {
       await db.runAsync(
         `INSERT INTO follow_up_calendar_events (
-           note_id, user_id, vendor_id, calendar_id, calendar_event_id, synced_follow_up_at, updated_at
+           note_id, user_id, contact_id, calendar_id, calendar_event_id, synced_follow_up_at, updated_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(note_id) DO UPDATE SET
            calendar_id = excluded.calendar_id,
@@ -105,7 +105,7 @@ export const calendarRepo = {
            updated_at = excluded.updated_at`,
         params.noteId,
         params.userId,
-        params.vendorId,
+        params.contactId,
         params.calendarId,
         params.calendarEventId,
         params.syncedFollowUpAt,

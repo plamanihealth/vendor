@@ -2,20 +2,22 @@ import NetInfo, { type NetInfoSubscription } from '@react-native-community/netin
 import { AppState, type EventSubscription } from 'react-native';
 import {
   ApiError,
-  deleteVendorById,
-  getActiveVendorsList,
+  deleteContactById,
+  getActiveContactsList,
   getAuthToken,
   getMe,
+  isInvalidSessionApiError,
   patchMe,
   pullCallLogsSync,
+  pullContactsSync,
   pullNotesSync,
-  pullVendorsSync,
   pushCallLogsSync,
+  pushContactsSync,
   pushNotesSync,
-  pushVendorsSync,
   type SyncMutationRequest,
 } from '../api/client';
 import { callLogRepo } from '../db/callLogRepo';
+import { contactRepo } from '../db/contactRepo';
 import { getSyncMeta, setSyncMeta } from '../db/database';
 import { noteRepo } from '../db/noteRepo';
 import {
@@ -26,13 +28,12 @@ import {
   type SyncOutboxRow,
 } from '../db/outboxRepo';
 import { mapApiUserToUser, profileRepo } from '../db/profileRepo';
-import { vendorRepo } from '../db/vendorRepo';
 import type { FollowUpStatus } from '../models/CallLog';
 import type { User } from '../models/User';
 import { CallerIdBridge } from '../native/CallerIdBridge';
 import { logger } from '../utils/logger';
 
-const META_VENDOR_LAST_PULLED_AT = 'vendors_last_pulled_at';
+const META_CONTACT_LAST_PULLED_AT = 'contacts_last_pulled_at';
 const META_CALL_LOG_LAST_PULLED_AT = 'call_logs_last_pulled_at';
 const META_NOTE_LAST_PULLED_AT = 'notes_last_pulled_at';
 
@@ -81,9 +82,9 @@ function buildSyncMutation<TPayload>(
 function isSplittableClientError(error: unknown): boolean {
   return (
     error instanceof ApiError &&
+    !isInvalidSessionApiError(error) &&
     error.status >= 400 &&
     error.status < 500 &&
-    error.status !== 401 &&
     error.status !== 408 &&
     error.status !== 429
   );
@@ -93,7 +94,7 @@ function isUnrecoverableSingleItemError(
   error: unknown,
   row: SyncOutboxRow
 ): boolean {
-  if (!(error instanceof ApiError)) {
+  if (!(error instanceof ApiError) || isInvalidSessionApiError(error)) {
     return false;
   }
   if (error.status === 404) {
@@ -168,15 +169,24 @@ class SyncManagerImpl {
 
   private async handleApiError(error: unknown): Promise<boolean> {
     if (error instanceof ApiError) {
-      logger.error(
-        `[SyncManager] Backend API error [${error.status}] (${error.code}): ${error.message}`
-      );
-      if (error.status === 401) {
+      if (isInvalidSessionApiError(error)) {
+        logger.warn(
+          `[SyncManager] Session invalid [${error.status}] (${error.code}): ${error.message}`
+        );
+        this.sessionEpoch += 1;
+        this.stopListeners();
         if (this.callbacks.onUnauthorized) {
-          await this.callbacks.onUnauthorized();
+          const onUnauthorized = this.callbacks.onUnauthorized;
+          this.callbacks.onUnauthorized = undefined;
+          setTimeout(() => {
+            void onUnauthorized();
+          }, 0);
         }
         return true;
       }
+      logger.error(
+        `[SyncManager] Backend API error [${error.status}] (${error.code}): ${error.message}`
+      );
     } else {
       logger.error('[SyncManager] Non-API sync error', error);
     }
@@ -233,13 +243,13 @@ class SyncManagerImpl {
 
     this.lastOwnerRefreshAtMs = nowMs;
     try {
-      const activeVendorsRes = await getActiveVendorsList();
+      const activeContactsRes = await getActiveContactsList();
       if (epoch !== this.sessionEpoch) {
         return;
       }
-      await vendorRepo.syncServerOwnerProfiles(activeVendorsRes.vendors);
-      await vendorRepo.reconcileWithServerVendorIds(
-        activeVendorsRes.vendors.map((v) => v.id)
+      await contactRepo.syncServerOwnerProfiles(activeContactsRes.contacts);
+      await contactRepo.reconcileWithServerContactIds(
+        activeContactsRes.contacts.map((c) => c.id)
       );
       if (epoch !== this.sessionEpoch) {
         return;
@@ -280,7 +290,7 @@ class SyncManagerImpl {
         }
         const created = await callLogRepo.createCallLogLocally({
           userId: profile.id,
-          vendorId: item.vendorId,
+          contactId: item.contactId,
           direction: item.direction,
           durationSeconds: item.durationSeconds,
           calledAt: item.calledAt,
@@ -470,8 +480,8 @@ class SyncManagerImpl {
     entityType: SyncOutboxRow['entityType'],
     batch: SyncOutboxRow[]
   ): Promise<void> {
-    if (entityType === 'VENDOR') {
-      await this.flushVendorBatch(batch);
+    if (entityType === 'CONTACT') {
+      await this.flushContactBatch(batch);
     } else if (entityType === 'CALL_LOG') {
       await this.flushCallLogBatch(batch);
     } else if (entityType === 'NOTE') {
@@ -557,25 +567,29 @@ class SyncManagerImpl {
     entityType: SyncOutboxRow['entityType'],
     row: SyncOutboxRow
   ): Promise<void> {
-    if (entityType === 'VENDOR') {
+    if (entityType === 'CONTACT') {
       if (row.operation === 'DELETE') {
-        await vendorRepo.hardDeleteSyncedVendors([row.entityId]);
+        await contactRepo.hardDeleteSyncedContacts([row.entityId]);
       } else {
-        await vendorRepo.markVendorsSynced([row.entityId]);
+        await contactRepo.markContactsSynced([row.entityId]);
       }
     } else if (entityType === 'CALL_LOG') {
       await callLogRepo.markCallLogsSynced([row.entityId]);
     } else if (entityType === 'NOTE') {
-      await noteRepo.markNotesSynced([row.entityId]);
+      if (row.operation === 'DELETE') {
+        await noteRepo.hardDeleteSyncedNotes([row.entityId]);
+      } else {
+        await noteRepo.markNotesSynced([row.entityId]);
+      }
     }
   }
 
-  private async flushVendorBatch(batch: SyncOutboxRow[]): Promise<void> {
+  private async flushContactBatch(batch: SyncOutboxRow[]): Promise<void> {
     if (batch.every((row) => row.operation === 'DELETE')) {
       const deletedIds: string[] = [];
       for (const row of batch) {
         try {
-          await deleteVendorById(row.entityId);
+          await deleteContactById(row.entityId);
           deletedIds.push(row.entityId);
         } catch (error) {
           if (error instanceof ApiError && error.status === 404) {
@@ -585,7 +599,7 @@ class SyncManagerImpl {
           throw error;
         }
       }
-      await vendorRepo.hardDeleteSyncedVendors(deletedIds);
+      await contactRepo.hardDeleteSyncedContacts(deletedIds);
       return;
     }
 
@@ -595,10 +609,11 @@ class SyncManagerImpl {
         companyName?: string | null;
         memoryTag?: string | null;
         phoneRaw: string;
+        deletedAt?: string | null;
       }>(row)
     );
 
-    await pushVendorsSync(mutations);
+    await pushContactsSync(mutations);
 
     const deletedIds = batch
       .filter((row) => row.operation === 'DELETE')
@@ -608,23 +623,23 @@ class SyncManagerImpl {
       .map((row) => row.entityId);
 
     if (upsertedIds.length > 0) {
-      await vendorRepo.markVendorsSynced(upsertedIds);
+      await contactRepo.markContactsSynced(upsertedIds);
       try {
-        const activeVendorsRes = await getActiveVendorsList();
-        await vendorRepo.syncServerOwnerProfiles(activeVendorsRes.vendors);
+        const activeContactsRes = await getActiveContactsList();
+        await contactRepo.syncServerOwnerProfiles(activeContactsRes.contacts);
       } catch {
         // Non-fatal; next pullAll() will populate original-owner fallback metadata.
       }
     }
     if (deletedIds.length > 0) {
-      await vendorRepo.hardDeleteSyncedVendors(deletedIds);
+      await contactRepo.hardDeleteSyncedContacts(deletedIds);
     }
   }
 
   private async flushCallLogBatch(batch: SyncOutboxRow[]): Promise<void> {
     const mutations = batch.map((row) =>
       buildSyncMutation<{
-        vendorId: string;
+        contactId: string;
         osCallKey?: string | null;
         direction: 'INCOMING' | 'OUTGOING' | 'MISSED' | 'MANUAL';
         durationSeconds: number;
@@ -639,7 +654,7 @@ class SyncManagerImpl {
   private async flushNoteBatch(batch: SyncOutboxRow[]): Promise<void> {
     const mutations = batch.map((row) =>
       buildSyncMutation<{
-        vendorId: string;
+        contactId?: string | null;
         callLogId?: string | null;
         content: string;
         notedAt: string;
@@ -649,7 +664,19 @@ class SyncManagerImpl {
     );
 
     await pushNotesSync(mutations);
-    await noteRepo.markNotesSynced(batch.map((row) => row.entityId));
+    const deletedIds = batch
+      .filter((row) => row.operation === 'DELETE')
+      .map((row) => row.entityId);
+    const upsertedIds = batch
+      .filter((row) => row.operation !== 'DELETE')
+      .map((row) => row.entityId);
+
+    if (upsertedIds.length > 0) {
+      await noteRepo.markNotesSynced(upsertedIds);
+    }
+    if (deletedIds.length > 0) {
+      await noteRepo.hardDeleteSyncedNotes(deletedIds);
+    }
   }
 
   async pullAll(options: { notifyDataSynced?: boolean } = {}): Promise<boolean> {
@@ -681,31 +708,31 @@ class SyncManagerImpl {
     }
   }
 
-  private async pullVendorsFromServer(epoch: number): Promise<void> {
-    const vendorSince = await getSyncMeta(META_VENDOR_LAST_PULLED_AT);
-    let vendorCursor: string | undefined;
-    let latestVendorPullAt: string | undefined;
+  private async pullContactsFromServer(epoch: number): Promise<void> {
+    const contactSince = await getSyncMeta(META_CONTACT_LAST_PULLED_AT);
+    let contactCursor: string | undefined;
+    let latestContactPullAt: string | undefined;
     for (;;) {
       if (epoch !== this.sessionEpoch) {
         return;
       }
-      const res = await pullVendorsSync({
-        since: vendorSince ?? undefined,
+      const res = await pullContactsSync({
+        since: contactSince ?? undefined,
         limit: 100,
-        cursor: vendorCursor,
+        cursor: contactCursor,
       });
       if (epoch !== this.sessionEpoch) {
         return;
       }
-      await vendorRepo.upsertVendorsFromServer(res.vendors);
-      latestVendorPullAt = res.serverTimestamp;
+      await contactRepo.upsertContactsFromServer(res.contacts);
+      latestContactPullAt = res.serverTimestamp;
       if (!res.hasMore || !res.nextCursor) {
         break;
       }
-      vendorCursor = res.nextCursor;
+      contactCursor = res.nextCursor;
     }
-    if (latestVendorPullAt && epoch === this.sessionEpoch) {
-      await setSyncMeta(META_VENDOR_LAST_PULLED_AT, latestVendorPullAt);
+    if (latestContactPullAt && epoch === this.sessionEpoch) {
+      await setSyncMeta(META_CONTACT_LAST_PULLED_AT, latestContactPullAt);
     }
   }
 
@@ -795,7 +822,7 @@ class SyncManagerImpl {
 
       await Promise.all([
         this.pullProfileFromServer(epoch),
-        this.pullVendorsFromServer(epoch),
+        this.pullContactsFromServer(epoch),
         this.pullCallLogsFromServer(epoch),
         this.pullNotesFromServer(epoch),
       ]);

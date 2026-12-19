@@ -183,6 +183,7 @@ export const EditProfileScreen: React.FC<Props> = ({ navigation }) => {
         </View>
 
         <ScrollView
+          style={styles.flex}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}

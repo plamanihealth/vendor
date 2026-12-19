@@ -1,10 +1,10 @@
-import type { CallLog, Prisma, VendorNote } from '@prisma/client';
+import type { CallLog, ContactNote, Prisma } from '@prisma/client';
 
 import { buildDeltaCursorFilter } from '../../common/schemas/sync.schema';
 import { prisma } from '../../lib/prisma';
 import type { KeysetCursor } from '../../utils/cursor.util';
 
-export type CallLogWithNotes = CallLog & { notes: VendorNote[] };
+export type CallLogWithNotes = CallLog & { notes: ContactNote[] };
 
 export class CallLogRepository {
   async findById(
@@ -91,7 +91,7 @@ export class CallLogRepository {
 
   async findHistoryPage(params: {
     userId: string;
-    vendorId?: string;
+    contactId?: string;
     onlyMissed: boolean;
     cursor?: KeysetCursor;
     limit: number;
@@ -112,10 +112,11 @@ export class CallLogRepository {
       where: {
         userId: params.userId,
         deletedAt: null,
-        ...(params.vendorId ? { vendorId: params.vendorId } : {}),
+        contact: { deletedAt: null },
+        ...(params.contactId ? { contactId: params.contactId } : {}),
         ...(params.onlyMissed
           ? { direction: 'MISSED' }
-          : !params.vendorId
+          : !params.contactId
             ? { direction: { not: 'MANUAL' } }
             : {}),
         ...cursorFilter,
@@ -138,14 +139,14 @@ export class CallLogRepository {
     return tx.callLog.delete({ where: { id } });
   }
 
-  async deleteForVendor(
+  async deleteForContact(
     userId: string,
-    vendorId: string
+    contactId: string
   ): Promise<number> {
     const result = await prisma.callLog.deleteMany({
       where: {
         userId,
-        vendorId,
+        contactId,
       },
     });
     return result.count;

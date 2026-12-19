@@ -1,6 +1,6 @@
 import type * as SQLite from 'expo-sqlite';
 
-import type { ApiVendorNoteDto } from '../api/client';
+import type { ApiContactNoteDto } from '../api/client';
 import type { CallLogNote, FollowUpStatus } from '../models/CallLog';
 import type { SyncStatus } from '../models/User';
 import { formatTimeLabelFromIso } from '../utils/formatters';
@@ -13,7 +13,7 @@ type SqlExecutor = Pick<SQLite.SQLiteDatabase, 'runAsync' | 'getFirstAsync'>;
 interface RawActiveNoteRow {
   id: string;
   user_id: string;
-  vendor_id: string;
+  contact_id: string | null;
   call_log_id: string | null;
   content: string;
   noted_at: string;
@@ -31,29 +31,36 @@ function normalizeFollowUpStatus(raw: string | null): FollowUpStatus | null {
   return null;
 }
 
-async function refreshVendorLastNoteSnippet(
+async function refreshContactLastNoteSnippet(
   executor: SqlExecutor,
-  vendorId: string
+  contactId: string | null | undefined
 ): Promise<void> {
+  if (!contactId) {
+    return;
+  }
+
   const latest = await executor.getFirstAsync<{ content: string }>(
-    `SELECT content FROM vendor_notes
-     WHERE vendor_id = ? AND deleted_at IS NULL
+    `SELECT content FROM contact_notes
+     WHERE contact_id = ? AND deleted_at IS NULL
      ORDER BY noted_at DESC, updated_at DESC
      LIMIT 1`,
-    vendorId
+    contactId
   );
 
   await executor.runAsync(
-    `UPDATE vendors SET last_note_snippet = ? WHERE id = ?`,
+    `UPDATE my_contacts SET last_note_snippet = ? WHERE id = ?`,
     latest?.content ?? null,
-    vendorId
+    contactId
   );
 }
 
+export interface ActiveNotesSnapshot {
+  notesByContact: Record<string, CallLogNote[]>;
+  standaloneNotes: CallLogNote[];
+}
+
 export const noteRepo = {
-  async getActiveNotesByVendorMap(
-    userId?: string
-  ): Promise<Record<string, CallLogNote[]>> {
+  async getActiveNotesSnapshot(userId?: string): Promise<ActiveNotesSnapshot> {
     const db = await getDatabase();
     let scopedUserId = userId;
     if (scopedUserId === undefined) {
@@ -63,24 +70,25 @@ export const noteRepo = {
       scopedUserId = profileRow?.id ?? '';
     }
     if (!scopedUserId) {
-      return {};
+      return { notesByContact: {}, standaloneNotes: [] };
     }
 
     const rows = await db.getAllAsync<RawActiveNoteRow>(
-      `SELECT id, user_id, vendor_id, call_log_id, content, noted_at,
+      `SELECT id, user_id, contact_id, call_log_id, content, noted_at,
               follow_up_at, follow_up_status, deleted_at, sync_status, updated_at
-       FROM vendor_notes
+       FROM contact_notes
        WHERE user_id = ? AND deleted_at IS NULL
        ORDER BY noted_at ASC, created_at ASC`,
       scopedUserId
     );
 
-    const result: Record<string, CallLogNote[]> = {};
+    const notesByContact: Record<string, CallLogNote[]> = {};
+    const standaloneNotes: CallLogNote[] = [];
+
     for (const row of rows) {
-      const list = result[row.vendor_id] ?? [];
-      list.push({
+      const mapped: CallLogNote = {
         id: row.id,
-        vendorId: row.vendor_id,
+        contactId: row.contact_id,
         callLogId: row.call_log_id,
         text: row.content,
         timestamp: formatTimeLabelFromIso(row.noted_at),
@@ -90,16 +98,23 @@ export const noteRepo = {
         deletedAt: row.deleted_at,
         syncStatus: row.sync_status as SyncStatus,
         updatedAt: row.updated_at,
-      });
-      result[row.vendor_id] = list;
+      };
+
+      if (row.contact_id) {
+        const list = notesByContact[row.contact_id] ?? [];
+        list.push(mapped);
+        notesByContact[row.contact_id] = list;
+      } else {
+        standaloneNotes.push(mapped);
+      }
     }
 
-    return result;
+    return { notesByContact, standaloneNotes };
   },
 
   async createNoteLocally(params: {
     userId: string;
-    vendorId: string;
+    contactId: string | null;
     callLogId: string | null;
     content: string;
     followUpAt?: string | null;
@@ -107,19 +122,21 @@ export const noteRepo = {
     const noteId = generateUuid();
     const now = new Date().toISOString();
     const trimmed = params.content.trim();
+    const resolvedContactId = params.contactId ?? null;
+    const resolvedCallLogId = resolvedContactId ? params.callLogId : null;
     const followUpAt = params.followUpAt ?? null;
     const followUpStatus: FollowUpStatus | null = followUpAt ? 'PENDING' : null;
 
     await runWriteTransaction(async (txn) => {
       await txn.runAsync(
-        `INSERT INTO vendor_notes (
-           id, user_id, vendor_id, call_log_id, content, noted_at,
+        `INSERT INTO contact_notes (
+           id, user_id, contact_id, call_log_id, content, noted_at,
            follow_up_at, follow_up_status, sync_status, deleted_at, created_at, updated_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, ?, ?)`,
         noteId,
         params.userId,
-        params.vendorId,
-        params.callLogId,
+        resolvedContactId,
+        resolvedCallLogId,
         trimmed,
         now,
         followUpAt,
@@ -128,7 +145,7 @@ export const noteRepo = {
         now
       );
 
-      await refreshVendorLastNoteSnippet(txn, params.vendorId);
+      await refreshContactLastNoteSnippet(txn, resolvedContactId);
 
       await enqueueOutboxEvent(txn, {
         entityType: 'NOTE',
@@ -138,8 +155,8 @@ export const noteRepo = {
           id: noteId,
           clientUpdatedAt: now,
           payload: {
-            vendorId: params.vendorId,
-            callLogId: params.callLogId,
+            contactId: resolvedContactId,
+            callLogId: resolvedCallLogId,
             content: trimmed,
             notedAt: now,
             followUpAt,
@@ -152,8 +169,8 @@ export const noteRepo = {
 
     return {
       id: noteId,
-      vendorId: params.vendorId,
-      callLogId: params.callLogId,
+      contactId: resolvedContactId,
+      callLogId: resolvedCallLogId,
       text: trimmed,
       timestamp: formatTimeLabelFromIso(now),
       notedAt: now,
@@ -178,14 +195,14 @@ export const noteRepo = {
     const params = typeof input === 'string' ? { content: input } : input;
     const db = await getDatabase();
     const existing = await db.getFirstAsync<{
-      vendor_id: string;
+      contact_id: string | null;
       call_log_id: string | null;
       noted_at: string;
       follow_up_at: string | null;
       follow_up_status: string | null;
     }>(
-      `SELECT vendor_id, call_log_id, noted_at, follow_up_at, follow_up_status
-       FROM vendor_notes WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
+      `SELECT contact_id, call_log_id, noted_at, follow_up_at, follow_up_status
+       FROM contact_notes WHERE id = ? AND deleted_at IS NULL LIMIT 1`,
       noteId
     );
     if (!existing) {
@@ -210,7 +227,7 @@ export const noteRepo = {
 
     await runWriteTransaction(async (txn) => {
       await txn.runAsync(
-        `UPDATE vendor_notes
+        `UPDATE contact_notes
          SET content = ?,
              follow_up_at = ?,
              follow_up_status = ?,
@@ -224,7 +241,7 @@ export const noteRepo = {
         noteId
       );
 
-      await refreshVendorLastNoteSnippet(txn, existing.vendor_id);
+      await refreshContactLastNoteSnippet(txn, existing.contact_id);
 
       await enqueueOutboxEvent(txn, {
         entityType: 'NOTE',
@@ -234,7 +251,7 @@ export const noteRepo = {
           id: noteId,
           clientUpdatedAt: now,
           payload: {
-            vendorId: existing.vendor_id,
+            contactId: existing.contact_id,
             callLogId: existing.call_log_id,
             content: trimmed,
             notedAt: existing.noted_at,
@@ -250,14 +267,14 @@ export const noteRepo = {
   async markFollowUpDoneLocally(noteId: string): Promise<void> {
     const db = await getDatabase();
     const existing = await db.getFirstAsync<{
-      vendor_id: string;
+      contact_id: string | null;
       call_log_id: string | null;
       content: string;
       noted_at: string;
       follow_up_at: string | null;
     }>(
-      `SELECT vendor_id, call_log_id, content, noted_at, follow_up_at
-       FROM vendor_notes
+      `SELECT contact_id, call_log_id, content, noted_at, follow_up_at
+       FROM contact_notes
        WHERE id = ? AND deleted_at IS NULL
        LIMIT 1`,
       noteId
@@ -270,7 +287,7 @@ export const noteRepo = {
 
     await runWriteTransaction(async (txn) => {
       await txn.runAsync(
-        `UPDATE vendor_notes
+        `UPDATE contact_notes
          SET follow_up_status = 'DONE',
              sync_status = 'PENDING',
              updated_at = ?
@@ -287,7 +304,7 @@ export const noteRepo = {
           id: noteId,
           clientUpdatedAt: now,
           payload: {
-            vendorId: existing.vendor_id,
+            contactId: existing.contact_id,
             callLogId: existing.call_log_id,
             content: existing.content,
             notedAt: existing.noted_at,
@@ -297,6 +314,68 @@ export const noteRepo = {
         },
         createdAt: now,
       });
+    });
+  },
+
+  async markFollowUpsDoneLocally(noteIds: string[]): Promise<void> {
+    if (noteIds.length === 0) {
+      return;
+    }
+    const now = new Date().toISOString();
+    const placeholders = noteIds.map(() => '?').join(', ');
+
+    await runWriteTransaction(async (txn) => {
+      const rows = await txn.getAllAsync<{
+        id: string;
+        contact_id: string | null;
+        call_log_id: string | null;
+        content: string;
+        noted_at: string;
+        follow_up_at: string | null;
+      }>(
+        `SELECT id, contact_id, call_log_id, content, noted_at, follow_up_at
+         FROM contact_notes
+         WHERE id IN (${placeholders})
+           AND deleted_at IS NULL
+           AND follow_up_at IS NOT NULL`,
+        ...noteIds
+      );
+      if (rows.length === 0) {
+        return;
+      }
+
+      await txn.runAsync(
+        `UPDATE contact_notes
+         SET follow_up_status = 'DONE',
+             sync_status = 'PENDING',
+             updated_at = ?
+         WHERE id IN (${placeholders})
+           AND deleted_at IS NULL
+           AND follow_up_at IS NOT NULL`,
+        now,
+        ...noteIds
+      );
+
+      for (const row of rows) {
+        await enqueueOutboxEvent(txn, {
+          entityType: 'NOTE',
+          entityId: row.id,
+          operation: 'UPDATE',
+          payload: {
+            id: row.id,
+            clientUpdatedAt: now,
+            payload: {
+              contactId: row.contact_id,
+              callLogId: row.call_log_id,
+              content: row.content,
+              notedAt: row.noted_at,
+              followUpAt: row.follow_up_at,
+              followUpStatus: 'DONE',
+            },
+          },
+          createdAt: now,
+        });
+      }
     });
   },
 
@@ -319,14 +398,14 @@ export const noteRepo = {
     await runWriteTransaction(async (txn) => {
       const doneRows = await txn.getAllAsync<{
         id: string;
-        vendor_id: string;
+        contact_id: string | null;
         call_log_id: string | null;
         content: string;
         noted_at: string;
         follow_up_at: string | null;
       }>(
-        `SELECT id, vendor_id, call_log_id, content, noted_at, follow_up_at
-         FROM vendor_notes
+        `SELECT id, contact_id, call_log_id, content, noted_at, follow_up_at
+         FROM contact_notes
          WHERE user_id = ?
            AND deleted_at IS NULL
            AND follow_up_status = 'DONE'`,
@@ -340,7 +419,7 @@ export const noteRepo = {
       clearedIds = doneRows.map((row) => row.id);
 
       await txn.runAsync(
-        `UPDATE vendor_notes
+        `UPDATE contact_notes
          SET follow_up_status = 'CLEARED',
              sync_status = 'PENDING',
              updated_at = ?
@@ -360,7 +439,7 @@ export const noteRepo = {
             id: row.id,
             clientUpdatedAt: now,
             payload: {
-              vendorId: row.vendor_id,
+              contactId: row.contact_id,
               callLogId: row.call_log_id,
               content: row.content,
               notedAt: row.noted_at,
@@ -376,64 +455,91 @@ export const noteRepo = {
     return clearedIds;
   },
 
-  async softDeleteNoteLocally(noteId: string): Promise<void> {
-    const db = await getDatabase();
-    const existing = await db.getFirstAsync<{ vendor_id: string }>(
-      'SELECT vendor_id FROM vendor_notes WHERE id = ? LIMIT 1',
-      noteId
-    );
-    if (!existing) {
+  async softDeleteNotesLocally(noteIds: string[]): Promise<void> {
+    if (noteIds.length === 0) {
       return;
     }
-
     const now = new Date().toISOString();
+    const placeholders = noteIds.map(() => '?').join(', ');
 
     await runWriteTransaction(async (txn) => {
+      const existingRows = await txn.getAllAsync<{
+        id: string;
+        contact_id: string | null;
+      }>(
+        `SELECT id, contact_id FROM contact_notes WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
+        ...noteIds
+      );
+      if (existingRows.length === 0) {
+        return;
+      }
+
       await txn.runAsync(
-        `UPDATE vendor_notes
+        `UPDATE contact_notes
          SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
-         WHERE id = ?`,
+         WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
         now,
         now,
-        noteId
+        ...noteIds
       );
 
-      await refreshVendorLastNoteSnippet(txn, existing.vendor_id);
+      const touchedContactIds = new Set<string>();
+      for (const row of existingRows) {
+        if (row.contact_id) {
+          touchedContactIds.add(row.contact_id);
+        }
+      }
+      for (const contactId of touchedContactIds) {
+        await refreshContactLastNoteSnippet(txn, contactId);
+      }
 
-      await enqueueOutboxEvent(txn, {
-        entityType: 'NOTE',
-        entityId: noteId,
-        operation: 'DELETE',
-        payload: {
-          id: noteId,
-          clientUpdatedAt: now,
-        },
-        createdAt: now,
-      });
+      await txn.runAsync(
+        `DELETE FROM sync_outbox WHERE entity_type = 'NOTE' AND entity_id IN (${placeholders})`,
+        ...noteIds
+      );
+
+      for (const row of existingRows) {
+        await enqueueOutboxEvent(txn, {
+          entityType: 'NOTE',
+          entityId: row.id,
+          operation: 'DELETE',
+          payload: {
+            id: row.id,
+            clientUpdatedAt: now,
+          },
+          createdAt: now,
+        });
+      }
     });
   },
 
-  async upsertNotesFromServer(serverNotes: ApiVendorNoteDto[]): Promise<void> {
+  async softDeleteNoteLocally(noteId: string): Promise<void> {
+    await this.softDeleteNotesLocally([noteId]);
+  },
+
+  async upsertNotesFromServer(serverNotes: ApiContactNoteDto[]): Promise<void> {
     if (serverNotes.length === 0) {
       return;
     }
-    const touchedVendorIds = new Set<string>();
+    const touchedContactIds = new Set<string>();
 
     await runWriteTransaction(async (txn) => {
       for (const dto of serverNotes) {
-        touchedVendorIds.add(dto.vendorId);
+        if (dto.contactId) {
+          touchedContactIds.add(dto.contactId);
+        }
         const followUpAt = dto.followUpAt ?? null;
         const followUpStatus = followUpAt
           ? dto.followUpStatus ?? 'PENDING'
           : null;
 
         await txn.runAsync(
-          `INSERT INTO vendor_notes (
-             id, user_id, vendor_id, call_log_id, content, noted_at,
+          `INSERT INTO contact_notes (
+             id, user_id, contact_id, call_log_id, content, noted_at,
              follow_up_at, follow_up_status, sync_status, deleted_at, created_at, updated_at
            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
-             vendor_id = excluded.vendor_id,
+             contact_id = excluded.contact_id,
              call_log_id = excluded.call_log_id,
              content = excluded.content,
              noted_at = excluded.noted_at,
@@ -442,10 +548,10 @@ export const noteRepo = {
              sync_status = 'SYNCED',
              deleted_at = excluded.deleted_at,
              updated_at = excluded.updated_at
-           WHERE vendor_notes.sync_status != 'PENDING'`,
+           WHERE contact_notes.sync_status != 'PENDING'`,
           dto.id,
           dto.userId,
-          dto.vendorId,
+          dto.contactId,
           dto.callLogId,
           dto.content,
           dto.notedAt,
@@ -457,8 +563,8 @@ export const noteRepo = {
         );
       }
 
-      for (const vendorId of touchedVendorIds) {
-        await refreshVendorLastNoteSnippet(txn, vendorId);
+      for (const contactId of touchedContactIds) {
+        await refreshContactLastNoteSnippet(txn, contactId);
       }
     });
   },
@@ -470,7 +576,20 @@ export const noteRepo = {
     const placeholders = ids.map(() => '?').join(', ');
     await runSerializedDbWrite(async (db) => {
       await db.runAsync(
-        `UPDATE vendor_notes SET sync_status = 'SYNCED' WHERE id IN (${placeholders})`,
+        `UPDATE contact_notes SET sync_status = 'SYNCED' WHERE id IN (${placeholders})`,
+        ...ids
+      );
+    });
+  },
+
+  async hardDeleteSyncedNotes(ids: string[]): Promise<void> {
+    if (ids.length === 0) {
+      return;
+    }
+    const placeholders = ids.map(() => '?').join(', ');
+    await runSerializedDbWrite(async (db) => {
+      await db.runAsync(
+        `DELETE FROM contact_notes WHERE id IN (${placeholders}) AND deleted_at IS NOT NULL`,
         ...ids
       );
     });

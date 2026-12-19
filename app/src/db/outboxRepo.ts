@@ -3,7 +3,7 @@ import type * as SQLite from 'expo-sqlite';
 import { generateUuid } from '../utils/uuid';
 import { getDatabase, runSerializedDbWrite } from './database';
 
-export type OutboxEntityType = 'PROFILE' | 'VENDOR' | 'CALL_LOG' | 'NOTE';
+export type OutboxEntityType = 'PROFILE' | 'CONTACT' | 'CALL_LOG' | 'NOTE';
 export type OutboxOperation = 'CREATE' | 'UPDATE' | 'DELETE';
 
 export interface SyncOutboxRow {

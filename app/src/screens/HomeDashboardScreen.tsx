@@ -12,11 +12,12 @@ import { InfoBanner } from '../components/ui/InfoBanner';
 import { PlamaniLogo } from '../components/ui/PlamaniLogo';
 import { SyncStatusPill } from '../components/ui/SyncStatusPill';
 import { AddVendorDialog } from '../components/vendor/AddVendorDialog';
+import { CallNoteDialog } from '../components/vendor/CallNoteDialog';
 import { DateSectionHeader } from '../components/vendor/DateSectionHeader';
 import { FollowUpRowCard } from '../components/vendor/FollowUpRowCard';
 import { VendorRowCard } from '../components/vendor/VendorRowCard';
 import { type HomeListRow, useHomeController } from '../controllers/useHomeController';
-import type { Vendor } from '../models/Vendor';
+import type { MyContact } from '../models/Vendor';
 import type { MainStackParamList } from '../navigation/types';
 import { theme } from '../theme/theme';
 
@@ -39,9 +40,13 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
     activeFollowUpCount,
     pastFollowUpCount,
     isSelectionMode,
-    selectedVendorIds,
+    selectedContactIds,
     allFilteredContactsSelected,
-    isAddVendorVisible,
+    isFollowUpSelectionMode,
+    selectedFollowUpIds,
+    allVisibleFollowUpsSelected,
+    isAddContactVisible,
+    followUpDialogState,
     isSyncing,
     pendingSyncCount,
     isRefreshing,
@@ -60,47 +65,57 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
     handleToggleFollowUpCalendar,
     handleClearPastFollowUps,
     handleCallFollowUp,
+    openAddStandaloneFollowUp,
+    openEditFollowUp,
+    closeFollowUpDialog,
+    handleSaveFollowUpNote,
     enterSelectionMode,
-    toggleVendorSelection,
+    toggleContactSelection,
     toggleSelectAllContacts,
     exitSelectionMode,
-    handleDeleteSelectedVendors,
-    openAddVendor,
-    closeAddVendor,
-    handleCallVendor,
-    handleAddVendor,
+    handleDeleteSelectedContacts,
+    enterFollowUpSelectionMode,
+    toggleFollowUpSelection,
+    toggleSelectAllFollowUps,
+    exitFollowUpSelectionMode,
+    handleBatchMarkFollowUpsDone,
+    handleBatchDeleteFollowUps,
+    openAddContact,
+    closeAddContact,
+    handleCallContact,
+    handleAddContact,
   } = useHomeController();
 
-  const handlePressVendor = useCallback(
-    (vendor: Vendor) => {
+  const handlePressContact = useCallback(
+    (contact: MyContact) => {
       if (activeTab === 'contacts' && isSelectionMode) {
-        toggleVendorSelection(vendor.id);
+        toggleContactSelection(contact.id);
         return;
       }
-      navigation.navigate('VendorDetails', { vendorId: vendor.id });
+      navigation.navigate('VendorDetails', { vendorId: contact.id });
     },
-    [activeTab, isSelectionMode, navigation, toggleVendorSelection]
+    [activeTab, isSelectionMode, navigation, toggleContactSelection]
   );
 
   const handlePressFollowUpContact = useCallback(
-    (vendorId: string) => {
-      navigation.navigate('VendorDetails', { vendorId });
+    (contactId: string) => {
+      navigation.navigate('VendorDetails', { vendorId: contactId });
     },
     [navigation]
   );
 
   const handleLongPressContact = useCallback(
-    (vendor: Vendor) => {
+    (contact: MyContact) => {
       if (activeTab !== 'contacts') {
         return;
       }
       if (isSelectionMode) {
-        toggleVendorSelection(vendor.id);
+        toggleContactSelection(contact.id);
         return;
       }
-      enterSelectionMode(vendor.id);
+      enterSelectionMode(contact.id);
     },
-    [activeTab, enterSelectionMode, isSelectionMode, toggleVendorSelection]
+    [activeTab, enterSelectionMode, isSelectionMode, toggleContactSelection]
   );
 
   const handleOpenProfile = useCallback(() => {
@@ -108,8 +123,13 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
   }, [navigation]);
 
   const selectedIdSet = React.useMemo(
-    () => new Set(selectedVendorIds),
-    [selectedVendorIds]
+    () => new Set(selectedContactIds),
+    [selectedContactIds]
+  );
+
+  const selectedFollowUpIdSet = React.useMemo(
+    () => new Set(selectedFollowUpIds),
+    [selectedFollowUpIds]
   );
 
   const calendarSyncedIdSet = React.useMemo(
@@ -132,11 +152,11 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
       if (item.type === 'recent') {
         return (
           <VendorRowCard
-            vendor={item.vendor}
+            contact={item.contact}
             variant="recents"
             callLog={item.callLog}
-            onPress={handlePressVendor}
-            onCallPress={handleCallVendor}
+            onPress={handlePressContact}
+            onCallPress={handleCallContact}
           />
         );
       }
@@ -148,6 +168,8 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
             variant={followUpSegment}
             sectionIso={item.sectionIso}
             isCalendarSynced={calendarSyncedIdSet.has(item.followUp.noteId)}
+            isSelectionMode={isFollowUpSelectionMode}
+            isSelected={selectedFollowUpIdSet.has(item.followUp.noteId)}
             onPressContact={handlePressFollowUpContact}
             onPressCall={(followUp) => {
               void handleCallFollowUp(followUp);
@@ -159,6 +181,13 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
                   }
                 : undefined
             }
+            onPressEdit={
+              followUpSegment === 'active'
+                ? (followUp) => {
+                    openEditFollowUp(followUp);
+                  }
+                : undefined
+            }
             onPressToggleCalendar={
               followUpSegment === 'active'
                 ? (followUp) => {
@@ -166,35 +195,42 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
                   }
                 : undefined
             }
+            onLongPress={enterFollowUpSelectionMode}
+            onToggleSelect={toggleFollowUpSelection}
           />
         );
       }
 
       return (
         <VendorRowCard
-          vendor={item.vendor}
+          contact={item.contact}
           variant="contacts"
           isSelectionMode={isSelectionMode}
-          isSelected={selectedIdSet.has(item.vendor.id)}
-          onPress={handlePressVendor}
+          isSelected={selectedIdSet.has(item.contact.id)}
+          onPress={handlePressContact}
           onLongPress={handleLongPressContact}
-          onCallPress={handleCallVendor}
+          onCallPress={handleCallContact}
         />
       );
     },
     [
       activeTab,
       calendarSyncedIdSet,
+      enterFollowUpSelectionMode,
       followUpSegment,
+      handleCallContact,
       handleCallFollowUp,
-      handleCallVendor,
       handleLongPressContact,
       handleMarkFollowUpDone,
+      handlePressContact,
       handlePressFollowUpContact,
-      handlePressVendor,
       handleToggleFollowUpCalendar,
+      isFollowUpSelectionMode,
       isSelectionMode,
+      openEditFollowUp,
+      selectedFollowUpIdSet,
       selectedIdSet,
+      toggleFollowUpSelection,
     ]
   );
 
@@ -208,6 +244,9 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
         ? contactsRows
         : followUpRows;
   const showContextualBar = activeTab === 'contacts' && isSelectionMode;
+  const showAddFab =
+    (activeTab === 'contacts' && !isSelectionMode) ||
+    (activeTab === 'followUps' && !isFollowUpSelectionMode);
 
   return (
     <ScreenWrapper backgroundColor={theme.colors.surfaceCard} edges={['top', 'bottom']}>
@@ -223,7 +262,7 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
               <MaterialIcons name="close" size={22} color={theme.colors.textPrimary} />
             </Pressable>
             <Text style={styles.selectionCountText}>
-              {selectedVendorIds.length} selected
+              {selectedContactIds.length} selected
             </Text>
           </View>
 
@@ -234,30 +273,22 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
               style={({ pressed }) => [styles.selectAllBtn, pressed && styles.headerIconPressed]}
             >
               <Text style={styles.selectAllText}>
-                {allFilteredContactsSelected ? 'Deselect' : 'Select All'}
+                {allFilteredContactsSelected ? 'Unselect All' : 'Select All'}
               </Text>
             </Pressable>
 
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Delete selected contacts"
-              disabled={selectedVendorIds.length === 0}
-              onPress={handleDeleteSelectedVendors}
+              disabled={selectedContactIds.length === 0}
+              onPress={handleDeleteSelectedContacts}
               style={({ pressed }) => [
                 styles.headerIconBtn,
+                selectedContactIds.length === 0 && styles.disabledBtn,
                 pressed && styles.headerIconPressed,
-                selectedVendorIds.length === 0 && styles.disabledBtn,
               ]}
             >
-              <MaterialIcons
-                name="delete-outline"
-                size={22}
-                color={
-                  selectedVendorIds.length === 0
-                    ? theme.colors.textOutline
-                    : theme.colors.danger
-                }
-              />
+              <MaterialIcons name="delete-outline" size={22} color={theme.colors.danger} />
             </Pressable>
           </View>
         </View>
@@ -267,25 +298,24 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
             <PlamaniLogo size={32} />
             <Text style={styles.brandTitle}>Plamani</Text>
           </View>
+
           <View style={styles.headerRight}>
-            <SyncStatusPill
-              isSyncing={isSyncing}
-              pendingCount={pendingSyncCount}
-              onPress={() => {
-                void handleRefresh();
-              }}
-            />
+            <SyncStatusPill isSyncing={isSyncing} pendingCount={pendingSyncCount} />
+
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="User profile"
+              accessibilityLabel="Open profile and settings"
               onPress={handleOpenProfile}
-              style={({ pressed }) => [styles.profileButton, pressed && styles.profileButtonPressed]}
+              style={({ pressed }) => [
+                styles.profileButton,
+                pressed && styles.profileButtonPressed,
+              ]}
             >
               <Avatar
                 name={userFullName}
                 imageUri={userAvatarUrl}
                 size="sm"
-                tone="neutral"
+                tone="secondary"
               />
             </Pressable>
           </View>
@@ -298,16 +328,17 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
             <MaterialIcons
               name="search"
               size={20}
-              color={theme.colors.textSecondary}
+              color={theme.colors.textOutline}
               style={styles.searchIcon}
             />
             <TextInput
-              placeholder="Search name, tag, or phone..."
-              placeholderTextColor={theme.colors.textSecondary}
+              placeholder="Search contacts or tags"
+              placeholderTextColor={theme.colors.textOutline}
               style={styles.searchInput}
               value={searchQuery}
               onChangeText={setSearchQuery}
               returnKeyType="search"
+              autoCorrect={false}
             />
             {searchQuery.length > 0 ? (
               <Pressable
@@ -316,7 +347,7 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
                 onPress={clearSearch}
                 style={styles.clearButton}
               >
-                <MaterialIcons name="close" size={16} color={theme.colors.textSecondary} />
+                <MaterialIcons name="close" size={14} color={theme.colors.textSecondary} />
               </Pressable>
             ) : null}
           </View>
@@ -351,31 +382,124 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
         ) : null}
 
         {activeTab === 'followUps' ? (
-          <View style={styles.filterBar}>
-            <View style={styles.filterChipsGroup}>
-              <FilterChip
-                label="Active"
-                selected={followUpSegment === 'active'}
-                badgeCount={activeFollowUpCount}
-                onPress={() => setFollowUpSegment('active')}
-              />
-              <FilterChip
-                label="Past"
-                selected={followUpSegment === 'past'}
-                onPress={() => setFollowUpSegment('past')}
-              />
-            </View>
+          isFollowUpSelectionMode ? (
+            <View style={styles.followUpSelectionBar}>
+              <View style={styles.followUpSelectionLeft}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Exit follow-up selection"
+                  onPress={exitFollowUpSelectionMode}
+                  style={({ pressed }) => [
+                    styles.followUpCloseBtn,
+                    pressed && styles.clearAllPressed,
+                  ]}
+                >
+                  <MaterialIcons
+                    name="close"
+                    size={20}
+                    color={theme.colors.textPrimary}
+                  />
+                </Pressable>
+                <Text numberOfLines={1} style={styles.followUpSelectionCount}>
+                  {selectedFollowUpIds.length} selected
+                </Text>
+              </View>
 
-            {followUpSegment === 'past' && pastFollowUpCount > 0 ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={handleClearPastFollowUps}
-                style={({ pressed }) => [styles.clearAllBtn, pressed && styles.clearAllPressed]}
-              >
-                <Text style={styles.clearAllText}>Clear All</Text>
-              </Pressable>
-            ) : null}
-          </View>
+              <View style={styles.followUpSelectionActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={toggleSelectAllFollowUps}
+                  style={({ pressed }) => [
+                    styles.followUpCompactBtn,
+                    pressed && styles.clearAllPressed,
+                  ]}
+                >
+                  <Text numberOfLines={1} style={styles.followUpAllBtnText}>
+                    {allVisibleFollowUpsSelected ? 'None' : 'All'}
+                  </Text>
+                </Pressable>
+
+                {followUpSegment === 'active' ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Mark selected follow-ups done"
+                    disabled={selectedFollowUpIds.length === 0}
+                    onPress={handleBatchMarkFollowUpsDone}
+                    style={({ pressed }) => [
+                      styles.followUpDonePill,
+                      selectedFollowUpIds.length === 0 && styles.disabledBtn,
+                      pressed && styles.followUpDonePillPressed,
+                    ]}
+                  >
+                    <MaterialIcons
+                      name="check"
+                      size={14}
+                      color={theme.colors.onSecondary}
+                    />
+                    <Text numberOfLines={1} style={styles.followUpDonePillText}>
+                      Done
+                    </Text>
+                  </Pressable>
+                ) : null}
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Delete selected follow-ups"
+                  disabled={selectedFollowUpIds.length === 0}
+                  onPress={handleBatchDeleteFollowUps}
+                  style={({ pressed }) => [
+                    styles.followUpDeletePill,
+                    selectedFollowUpIds.length === 0 && styles.disabledBtn,
+                    pressed && styles.followUpDeletePillPressed,
+                  ]}
+                >
+                  <MaterialIcons
+                    name="delete-outline"
+                    size={15}
+                    color={theme.colors.dangerCritical}
+                  />
+                  <Text numberOfLines={1} style={styles.followUpDeletePillText}>
+                    Delete
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <View style={styles.followUpFilterGroup}>
+              <View style={styles.filterBar}>
+                <View style={styles.filterChipsGroup}>
+                  <FilterChip
+                    label="Active"
+                    selected={followUpSegment === 'active'}
+                    badgeCount={activeFollowUpCount}
+                    onPress={() => setFollowUpSegment('active')}
+                  />
+                  <FilterChip
+                    label="Past"
+                    selected={followUpSegment === 'past'}
+                    onPress={() => setFollowUpSegment('past')}
+                  />
+                </View>
+
+                {followUpSegment === 'past' && pastFollowUpCount > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleClearPastFollowUps}
+                    style={({ pressed }) => [
+                      styles.clearAllBtn,
+                      pressed && styles.clearAllPressed,
+                    ]}
+                  >
+                    <Text style={styles.clearAllText}>Clear All</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+
+              {followUpSegment === 'past' && pastFollowUpCount >= 2 ? (
+                <Text style={styles.longPressHint}>Long press to select</Text>
+              ) : null}
+            </View>
+          )
         ) : null}
 
         {activeTab !== 'followUps' ? (
@@ -398,7 +522,9 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
           data={activeRows}
           extraData={{
             isSelectionMode,
-            selectedVendorIds,
+            selectedContactIds,
+            isFollowUpSelectionMode,
+            selectedFollowUpIds,
             followUpSegment,
             calendarSyncedNoteIds,
           }}
@@ -445,7 +571,7 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
                   ? 'Calls with your saved contacts will appear here.'
                   : activeTab === 'followUps'
                     ? followUpSegment === 'active'
-                      ? 'Add a follow-up date on any contact note to track it here.'
+                      ? 'Tap + to add a follow-up, or add a date on any contact note.'
                       : 'Completed follow-ups will appear here.'
                     : 'Try searching by name or memory tag.'}
               </Text>
@@ -459,11 +585,17 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
           </View>
         ) : null}
 
-        {activeTab === 'contacts' && !isSelectionMode ? (
+        {showAddFab ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Add new contact"
-            onPress={openAddVendor}
+            accessibilityLabel={
+              activeTab === 'followUps' ? 'Add follow-up' : 'Add new contact'
+            }
+            onPress={
+              activeTab === 'followUps'
+                ? openAddStandaloneFollowUp
+                : openAddContact
+            }
             style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
           >
             <MaterialIcons name="add" size={28} color={theme.colors.onSecondary} />
@@ -558,10 +690,23 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
       </View>
 
       <AddVendorDialog
-        visible={isAddVendorVisible}
+        visible={isAddContactVisible}
         mode="create"
-        onClose={closeAddVendor}
-        onSave={handleAddVendor}
+        onClose={closeAddContact}
+        onSave={handleAddContact}
+      />
+
+      <CallNoteDialog
+        visible={Boolean(followUpDialogState?.visible)}
+        mode={followUpDialogState?.mode ?? 'create'}
+        requireFollowUp={Boolean(followUpDialogState?.isStandalone)}
+        initialText={followUpDialogState?.initialText ?? ''}
+        initialFollowUpAt={followUpDialogState?.initialFollowUpAt ?? null}
+        initialSyncToCalendar={Boolean(followUpDialogState?.initialSyncToCalendar)}
+        onClose={closeFollowUpDialog}
+        onSave={(text, followUpAt, syncToCalendar) => {
+          void handleSaveFollowUpNote(text, followUpAt, syncToCalendar);
+        }}
       />
     </ScreenWrapper>
   );
@@ -701,6 +846,102 @@ const styles = StyleSheet.create({
   clearAllText: {
     ...theme.typography.labelMd,
     color: theme.colors.textMuted,
+  },
+  followUpFilterGroup: {
+    gap: 4,
+  },
+  longPressHint: {
+    ...theme.typography.labelSm,
+    color: theme.colors.textMuted,
+    paddingHorizontal: 2,
+  },
+  followUpSelectionBar: {
+    minHeight: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: theme.colors.actionBlueTint,
+    borderRadius: theme.radii.md,
+    paddingHorizontal: theme.spacing.spaceSm,
+    paddingVertical: 4,
+    gap: theme.spacing.spaceSm,
+  },
+  followUpSelectionLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  followUpCloseBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: theme.radii.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  followUpSelectionCount: {
+    ...theme.typography.labelLg,
+    color: theme.colors.textHeading,
+    fontWeight: '700',
+  },
+  followUpSelectionActions: {
+    flexDirection: 'row',
+    flexWrap: 'nowrap',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  followUpCompactBtn: {
+    height: 30,
+    paddingHorizontal: 10,
+    borderRadius: theme.radii.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.surfaceCard,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  followUpAllBtnText: {
+    ...theme.typography.labelMd,
+    color: theme.colors.actionBlue,
+    fontWeight: '600',
+  },
+  followUpDonePill: {
+    height: 30,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 10,
+    borderRadius: theme.radii.full,
+    backgroundColor: theme.colors.royalBlue,
+  },
+  followUpDonePillPressed: {
+    backgroundColor: theme.colors.actionBluePressed,
+  },
+  followUpDonePillText: {
+    ...theme.typography.labelMd,
+    color: theme.colors.onSecondary,
+    fontWeight: '600',
+  },
+  followUpDeletePill: {
+    height: 30,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 10,
+    borderRadius: theme.radii.full,
+    backgroundColor: theme.colors.dangerContainerSoft,
+    borderWidth: 1,
+    borderColor: theme.colors.dangerContainer,
+  },
+  followUpDeletePillPressed: {
+    backgroundColor: theme.colors.dangerContainer,
+  },
+  followUpDeletePillText: {
+    ...theme.typography.labelMd,
+    color: theme.colors.dangerCritical,
+    fontWeight: '600',
   },
   listContainer: {
     flex: 1,

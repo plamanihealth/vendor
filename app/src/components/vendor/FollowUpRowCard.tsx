@@ -15,10 +15,15 @@ export interface FollowUpRowCardProps {
   variant: 'active' | 'past';
   sectionIso?: string;
   isCalendarSynced?: boolean;
-  onPressContact: (vendorId: string) => void;
+  isSelectionMode?: boolean;
+  isSelected?: boolean;
+  onPressContact: (contactId: string) => void;
   onPressCall: (item: FollowUpItem) => void;
   onPressDone?: (noteId: string) => void;
+  onPressEdit?: (item: FollowUpItem) => void;
   onPressToggleCalendar?: (item: FollowUpItem) => void;
+  onLongPress?: (noteId: string) => void;
+  onToggleSelect?: (noteId: string) => void;
 }
 
 const AVATAR_BG_PALETTE: readonly string[] = [
@@ -44,21 +49,34 @@ export const FollowUpRowCard: React.FC<FollowUpRowCardProps> = React.memo(
     variant,
     sectionIso,
     isCalendarSynced = false,
+    isSelectionMode = false,
+    isSelected = false,
     onPressContact,
     onPressCall,
     onPressDone,
+    onPressEdit,
     onPressToggleCalendar,
+    onLongPress,
+    onToggleSelect,
   }) => {
     const isPast = variant === 'past';
     const isOverdue = !isPast && isFollowUpOverdue(item.followUpAt);
-    const initials = getInitials(item.contactName);
-    const avatarBgColor = getAvatarBackgroundColor(item.vendorId || item.contactName);
+    const isStandalone = item.isStandalone || !item.contactId;
+    const trimmedNoteText = item.text.trim();
 
-    const subtitleText =
-      item.memoryTag?.trim() ||
-      item.company?.trim() ||
-      item.location?.trim() ||
-      '';
+    const initials = isStandalone ? '' : getInitials(item.contactName);
+    const avatarBgColor = isSelected
+      ? theme.colors.actionBlue
+      : isStandalone
+        ? theme.colors.actionBlueTint
+        : getAvatarBackgroundColor((item.contactId ?? '') || item.contactName);
+
+    const subtitleText = isStandalone
+      ? ''
+      : item.memoryTag?.trim() ||
+        item.company?.trim() ||
+        item.location?.trim() ||
+        '';
 
     const accentColor = isPast
       ? theme.colors.success
@@ -85,23 +103,48 @@ export const FollowUpRowCard: React.FC<FollowUpRowCardProps> = React.memo(
       sectionIso
     );
 
-    return (
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => onPressContact(item.vendorId)}
-        style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
-      >
+    const showActionsRow = !isPast || !isStandalone;
+
+    const handleCardPress = isSelectionMode
+      ? () => onToggleSelect?.(item.noteId)
+      : !isStandalone && item.contactId
+        ? () => onPressContact(item.contactId!)
+        : undefined;
+
+    const handleCardLongPress =
+      !isSelectionMode && onLongPress ? () => onLongPress(item.noteId) : undefined;
+
+    const cardContent = (
+      <>
         <View style={[styles.accentBar, { backgroundColor: accentColor }]} />
 
         <View style={styles.cardBody}>
           <View style={styles.headerRow}>
             <View style={[styles.avatarCircle, { backgroundColor: avatarBgColor }]}>
-              <Text style={styles.avatarInitials}>{initials}</Text>
+              {isSelected ? (
+                <MaterialIcons
+                  name="check"
+                  size={17}
+                  color={theme.colors.onSecondary}
+                />
+              ) : isStandalone ? (
+                <MaterialIcons
+                  name="checklist"
+                  size={17}
+                  color={theme.colors.actionBlue}
+                />
+              ) : (
+                <Text style={styles.avatarInitials}>{initials}</Text>
+              )}
             </View>
 
             <View style={styles.identityCol}>
-              <Text numberOfLines={1} ellipsizeMode="tail" style={styles.contactName}>
-                {item.contactName}
+              <Text
+                numberOfLines={1}
+                ellipsizeMode="tail"
+                style={styles.contactName}
+              >
+                {isStandalone ? 'Personal note' : item.contactName}
               </Text>
               {subtitleText ? (
                 <Text numberOfLines={1} ellipsizeMode="tail" style={styles.subtitleText}>
@@ -141,84 +184,129 @@ export const FollowUpRowCard: React.FC<FollowUpRowCardProps> = React.memo(
             </View>
           </View>
 
-          <View style={styles.noteBox}>
-            <MaterialIcons
-              name="event-note"
-              size={14}
-              color={theme.colors.textMuted}
-              style={styles.noteIcon}
-            />
-            <Text numberOfLines={2} ellipsizeMode="tail" style={styles.noteText}>
-              {item.text}
-            </Text>
-          </View>
+          {trimmedNoteText.length > 0 ? (
+            <View style={styles.noteBox}>
+              <Text numberOfLines={3} ellipsizeMode="tail" style={styles.noteText}>
+                {trimmedNoteText}
+              </Text>
+            </View>
+          ) : null}
 
-          <View style={styles.actionsRow}>
-            {!isPast && Platform.OS === 'android' && onPressToggleCalendar ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ selected: isCalendarSynced }}
-                accessibilityLabel={
-                  isCalendarSynced
-                    ? `Remove ${item.contactName} follow-up from phone calendar`
-                    : `Add ${item.contactName} follow-up to phone calendar`
-                }
-                onPress={() => onPressToggleCalendar(item)}
-                style={({ pressed }) => [
-                  styles.calendarBtn,
-                  isCalendarSynced && styles.calendarBtnSynced,
-                  pressed && styles.calendarBtnPressed,
-                ]}
-              >
-                <MaterialIcons
-                  name={isCalendarSynced ? 'event-available' : 'event'}
-                  size={15}
-                  color={
-                    isCalendarSynced
-                      ? theme.colors.actionBlue
-                      : theme.colors.textSecondary
-                  }
-                />
-              </Pressable>
-            ) : null}
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Call ${item.contactName}`}
-              onPress={() => onPressCall(item)}
-              style={({ pressed }) => [
-                styles.callBtn,
-                pressed && styles.callBtnPressed,
-              ]}
+          {showActionsRow ? (
+            <View
+              style={styles.actionsRow}
+              pointerEvents={isSelectionMode ? 'none' : 'auto'}
             >
-              <MaterialIcons
-                name="call"
-                size={14}
-                color={theme.colors.actionBlue}
-              />
-              <Text style={styles.callBtnText}>Call</Text>
-            </Pressable>
+              {!isPast && Platform.OS === 'android' && onPressToggleCalendar ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isSelectionMode}
+                  accessibilityState={{ selected: isCalendarSynced }}
+                  accessibilityLabel={
+                    isCalendarSynced
+                      ? 'Remove follow-up from phone calendar'
+                      : 'Add follow-up to phone calendar'
+                  }
+                  onPress={() => onPressToggleCalendar(item)}
+                  style={({ pressed }) => [
+                    styles.iconActionBtn,
+                    isCalendarSynced && styles.iconActionBtnActive,
+                    pressed && styles.iconActionBtnPressed,
+                  ]}
+                >
+                  <MaterialIcons
+                    name={isCalendarSynced ? 'event-available' : 'event'}
+                    size={15}
+                    color={
+                      isCalendarSynced
+                        ? theme.colors.actionBlue
+                        : theme.colors.textSecondary
+                    }
+                  />
+                </Pressable>
+              ) : null}
 
-            {!isPast && onPressDone ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Mark follow-up done for ${item.contactName}`}
-                onPress={() => onPressDone(item.noteId)}
-                style={({ pressed }) => [
-                  styles.doneBtn,
-                  pressed && styles.doneBtnPressed,
-                ]}
-              >
-                <MaterialIcons
-                  name="check"
-                  size={14}
-                  color={theme.colors.onSecondary}
-                />
-                <Text style={styles.doneBtnText}>Done</Text>
-              </Pressable>
-            ) : null}
-          </View>
+              {!isPast && onPressEdit ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isSelectionMode}
+                  accessibilityLabel="Edit follow-up"
+                  onPress={() => onPressEdit(item)}
+                  style={({ pressed }) => [
+                    styles.iconActionBtn,
+                    pressed && styles.iconActionBtnPressed,
+                  ]}
+                >
+                  <MaterialIcons
+                    name="edit"
+                    size={15}
+                    color={theme.colors.textSecondary}
+                  />
+                </Pressable>
+              ) : null}
+
+              {!isStandalone ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isSelectionMode}
+                  accessibilityLabel={`Call ${item.contactName}`}
+                  onPress={() => onPressCall(item)}
+                  style={({ pressed }) => [
+                    styles.callBtn,
+                    pressed && styles.callBtnPressed,
+                  ]}
+                >
+                  <MaterialIcons
+                    name="call"
+                    size={14}
+                    color={theme.colors.actionBlue}
+                  />
+                  <Text style={styles.callBtnText}>Call</Text>
+                </Pressable>
+              ) : null}
+
+              {!isPast && onPressDone ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isSelectionMode}
+                  accessibilityLabel={
+                    isStandalone
+                      ? 'Mark follow-up done'
+                      : `Mark follow-up done for ${item.contactName}`
+                  }
+                  onPress={() => onPressDone(item.noteId)}
+                  style={({ pressed }) => [
+                    styles.doneBtn,
+                    pressed && styles.doneBtnPressed,
+                  ]}
+                >
+                  <MaterialIcons
+                    name="check"
+                    size={14}
+                    color={theme.colors.onSecondary}
+                  />
+                  <Text style={styles.doneBtnText}>Done</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
         </View>
+      </>
+    );
+
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={isSelectionMode ? { selected: isSelected } : undefined}
+        onPress={handleCardPress}
+        onLongPress={handleCardLongPress}
+        style={({ pressed }) => [
+          styles.card,
+          isSelected && styles.cardSelected,
+          pressed && (handleCardPress || handleCardLongPress) && styles.cardPressed,
+        ]}
+      >
+        {cardContent}
       </Pressable>
     );
   }
@@ -231,26 +319,30 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     backgroundColor: theme.colors.surfaceCard,
     borderRadius: theme.radii.md,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
     borderColor: theme.colors.borderVariant40,
     marginBottom: theme.spacing.spaceSm,
-    paddingVertical: 10,
-    paddingRight: theme.spacing.gutterSm,
-    paddingLeft: theme.spacing.spaceSm,
-    ...theme.shadows.level2,
+    overflow: 'hidden',
+    elevation: 0,
+  },
+  cardSelected: {
+    backgroundColor: theme.colors.actionBlueTint,
+    borderColor: theme.colors.actionBlue,
   },
   cardPressed: {
     backgroundColor: theme.colors.surfaceSubtle,
   },
   accentBar: {
     width: 3,
-    borderRadius: theme.radii.full,
-    marginRight: theme.spacing.spaceSm + 2,
+    flexShrink: 0,
   },
   cardBody: {
     flex: 1,
     minWidth: 0,
-    gap: theme.spacing.spaceSm,
+    paddingVertical: 10,
+    paddingLeft: theme.spacing.spaceSm + 2,
+    paddingRight: theme.spacing.gutterSm,
+    gap: 8,
   },
   headerRow: {
     flexDirection: 'row',
@@ -294,7 +386,7 @@ const styles = StyleSheet.create({
     borderRadius: theme.radii.full,
     borderWidth: 1,
     flexShrink: 0,
-    maxWidth: '46%',
+    maxWidth: '42%',
   },
   statusPillUpcoming: {
     backgroundColor: theme.colors.actionBlueTint,
@@ -323,60 +415,49 @@ const styles = StyleSheet.create({
     color: theme.colors.textSecondary,
   },
   noteBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 6,
-    backgroundColor: theme.colors.neutralCanvas,
+    backgroundColor: theme.colors.surfaceSubtle,
     borderRadius: theme.radii.sm,
-    borderWidth: 1,
-    borderColor: theme.colors.borderVariant30,
     paddingHorizontal: 10,
-    paddingVertical: 7,
-  },
-  noteIcon: {
-    marginTop: 2,
-    flexShrink: 0,
+    paddingVertical: 6,
   },
   noteText: {
-    flex: 1,
-    minWidth: 0,
     ...theme.typography.bodySm,
-    lineHeight: 19,
+    lineHeight: 18,
     color: theme.colors.textSubheading,
   },
   actionsRow: {
     flexDirection: 'row',
+    flexWrap: 'nowrap',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    gap: theme.spacing.spaceSm,
+    gap: 6,
+    minHeight: 30,
   },
-  calendarBtn: {
-    minHeight: 32,
-    minWidth: 34,
+  iconActionBtn: {
+    height: 30,
+    minWidth: 30,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 5,
+    paddingHorizontal: 7,
     borderRadius: theme.radii.full,
     backgroundColor: theme.colors.surfaceSubtle,
     borderWidth: 1,
     borderColor: theme.colors.borderVariant50,
   },
-  calendarBtnSynced: {
+  iconActionBtnActive: {
     backgroundColor: theme.colors.actionBlueTint,
     borderColor: theme.colors.noteBubbleBorder,
   },
-  calendarBtnPressed: {
+  iconActionBtnPressed: {
     backgroundColor: theme.colors.noteBubblePressed,
   },
   callBtn: {
-    minHeight: 32,
+    height: 30,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
+    paddingHorizontal: 11,
     borderRadius: theme.radii.full,
     backgroundColor: theme.colors.actionBlueTint,
     borderWidth: 1,
@@ -391,13 +472,12 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   doneBtn: {
-    minHeight: 32,
+    height: 30,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    paddingHorizontal: 13,
-    paddingVertical: 5,
+    paddingHorizontal: 12,
     borderRadius: theme.radii.full,
     backgroundColor: theme.colors.royalBlue,
   },

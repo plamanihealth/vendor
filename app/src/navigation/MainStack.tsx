@@ -4,6 +4,7 @@ import React from 'react';
 import { EditProfileScreen } from '../screens/EditProfileScreen';
 import { HomeDashboardScreen } from '../screens/HomeDashboardScreen';
 import { ProfileSettingsScreen } from '../screens/ProfileSettingsScreen';
+import { RecoverContactsScreen } from '../screens/RecoverContactsScreen';
 import { VendorDetailsScreen } from '../screens/VendorDetailsScreen';
 import type { MainStackParamList } from './types';
 
@@ -19,6 +20,7 @@ export const MainStack: React.FC = () => {
       <Stack.Screen name="VendorDetails" component={VendorDetailsScreen} />
       <Stack.Screen name="ProfileSettings" component={ProfileSettingsScreen} />
       <Stack.Screen name="EditProfile" component={EditProfileScreen} />
+      <Stack.Screen name="RecoverContacts" component={RecoverContactsScreen} />
     </Stack.Navigator>
   );
 };

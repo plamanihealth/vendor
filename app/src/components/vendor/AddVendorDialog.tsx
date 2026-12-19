@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { z } from 'zod';
 
-import type { CreateVendorInput } from '../../models/Vendor';
+import type { CreateContactInput } from '../../models/Vendor';
 import { useVendorStore } from '../../store/useVendorStore';
 import { theme } from '../../theme/theme';
 import { normalizePhoneNumber } from '../../utils/phoneNormalizer';
@@ -48,7 +48,7 @@ export interface AddVendorDialogProps {
     memoryTag?: string;
   };
   onClose: () => void;
-  onSave: (input: CreateVendorInput) => Promise<void>;
+  onSave: (input: CreateContactInput) => Promise<void>;
 }
 
 export const AddVendorDialog: React.FC<AddVendorDialogProps> = React.memo(
@@ -91,8 +91,8 @@ export const AddVendorDialog: React.FC<AddVendorDialogProps> = React.memo(
     const onSubmit = async (values: VendorFormValues): Promise<void> => {
       const normalized = normalizePhoneNumber(values.phone);
       if (normalized.int64String) {
-        const existingVendors = useVendorStore.getState().vendors;
-        const duplicate = existingVendors.find(
+        const existingContacts = useVendorStore.getState().contacts;
+        const duplicate = existingContacts.find(
           (item) =>
             item.phoneInt64 === normalized.int64String &&
             (!isEdit || item.id !== vendorId)

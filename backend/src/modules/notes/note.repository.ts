@@ -1,4 +1,4 @@
-import type { Prisma, VendorNote } from '@prisma/client';
+import type { ContactNote, Prisma } from '@prisma/client';
 
 import { buildDeltaCursorFilter } from '../../common/schemas/sync.schema';
 import { prisma } from '../../lib/prisma';
@@ -8,26 +8,33 @@ export class NoteRepository {
   async findById(
     id: string,
     tx: Prisma.TransactionClient = prisma
-  ): Promise<VendorNote | null> {
-    return tx.vendorNote.findUnique({ where: { id } });
+  ): Promise<ContactNote | null> {
+    return tx.contactNote.findUnique({ where: { id } });
   }
 
   async createNote(
-    data: Prisma.VendorNoteUncheckedCreateInput,
+    data: Prisma.ContactNoteUncheckedCreateInput,
     tx: Prisma.TransactionClient = prisma
-  ): Promise<VendorNote> {
-    return tx.vendorNote.create({ data });
+  ): Promise<ContactNote> {
+    return tx.contactNote.create({ data });
   }
 
   async updateNote(
     id: string,
-    data: Prisma.VendorNoteUncheckedUpdateInput,
+    data: Prisma.ContactNoteUncheckedUpdateInput,
     tx: Prisma.TransactionClient = prisma
-  ): Promise<VendorNote> {
-    return tx.vendorNote.update({
+  ): Promise<ContactNote> {
+    return tx.contactNote.update({
       where: { id },
       data,
     });
+  }
+
+  async deleteNote(
+    id: string,
+    tx: Prisma.TransactionClient = prisma
+  ): Promise<ContactNote> {
+    return tx.contactNote.delete({ where: { id } });
   }
 
   async findDeltaSince(params: {
@@ -35,10 +42,10 @@ export class NoteRepository {
     since?: Date;
     cursor?: KeysetCursor;
     limit: number;
-  }): Promise<VendorNote[]> {
+  }): Promise<ContactNote[]> {
     const deltaFilter = buildDeltaCursorFilter(params.since, params.cursor);
 
-    return prisma.vendorNote.findMany({
+    return prisma.contactNote.findMany({
       where: {
         userId: params.userId,
         ...deltaFilter,

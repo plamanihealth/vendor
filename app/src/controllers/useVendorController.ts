@@ -4,16 +4,16 @@ import { Alert } from 'react-native';
 
 import type { PopoverAnchorRect } from '../components/PopoverMenu';
 import type { CallLogEntry, CallLogNote } from '../models/CallLog';
-import type { DateGroup, UpdateVendorInput, Vendor } from '../models/Vendor';
+import type { DateGroup, MyContact, UpdateContactInput } from '../models/Vendor';
 import { useVendorStore } from '../store/useVendorStore';
 import { SyncManager } from '../sync/SyncManager';
 import {
-  type MergedVendorProfile,
-  mergeVendorWithOwnerProfile,
+  type MergedContactProfile,
+  mergeContactWithOwnerProfile,
 } from '../utils/contactMerge';
 import {
   copyTextToClipboard,
-  formatVendorShareMessage,
+  formatContactShareMessage,
   openPhoneCall,
   openWhatsAppChat,
   shareTextContent,
@@ -59,8 +59,8 @@ function sortNotesNewestFirst(notes: CallLogNote[]): CallLogNote[] {
 }
 
 export interface VendorControllerResult {
-  vendor: MergedVendorProfile | undefined;
-  rawVendor: Vendor | undefined;
+  vendor: MergedContactProfile | undefined;
+  rawVendor: MyContact | undefined;
   historyFilter: HistoryFilter;
   groupedLogs: GroupedCallLogs[];
   hasCallLogs: boolean;
@@ -73,7 +73,7 @@ export interface VendorControllerResult {
   setHistoryFilter: (filter: HistoryFilter) => void;
   openEditVendor: () => void;
   closeEditVendor: () => void;
-  handleUpdateVendor: (input: UpdateVendorInput) => Promise<void>;
+  handleUpdateVendor: (input: UpdateContactInput) => Promise<void>;
   handleDeleteVendor: (onDeleted: () => void) => void;
   openAddNoteDialog: (logId: string | null) => void;
   openNoteOptions: (note: CallLogNote, anchorRect: PopoverAnchorRect) => void;
@@ -97,18 +97,18 @@ export interface VendorControllerResult {
   handleShare: () => Promise<void>;
 }
 
-export function useVendorController(vendorId: string): VendorControllerResult {
-  const vendors = useVendorStore((state) => state.vendors);
-  const callLogsMap = useVendorStore((state) => state.callLogsByVendor);
+export function useVendorController(contactId: string): VendorControllerResult {
+  const contacts = useVendorStore((state) => state.contacts);
+  const callLogsMap = useVendorStore((state) => state.callLogsByContact);
   const calendarSyncedNoteIds = useVendorStore(
     (state) => state.calendarSyncedNoteIds
   );
-  const updateVendor = useVendorStore((state) => state.updateVendor);
-  const deleteVendors = useVendorStore((state) => state.deleteVendors);
-  const clearVendorEmptyCallLogs = useVendorStore(
-    (state) => state.clearVendorEmptyCallLogs
+  const updateContact = useVendorStore((state) => state.updateContact);
+  const deleteContacts = useVendorStore((state) => state.deleteContacts);
+  const clearContactEmptyCallLogs = useVendorStore(
+    (state) => state.clearContactEmptyCallLogs
   );
-  const clearVendorCallLogs = useVendorStore((state) => state.clearVendorCallLogs);
+  const clearContactCallLogs = useVendorStore((state) => state.clearContactCallLogs);
   const addCallNote = useVendorStore((state) => state.addCallNote);
   const addManualNoteEntry = useVendorStore((state) => state.addManualNoteEntry);
   const updateCallNote = useVendorStore((state) => state.updateCallNote);
@@ -150,24 +150,24 @@ export function useVendorController(vendorId: string): VendorControllerResult {
   );
 
   const rawVendor = useMemo(
-    () => vendors.find((item) => item.id === vendorId),
-    [vendors, vendorId]
+    () => contacts.find((item) => item.id === contactId),
+    [contacts, contactId]
   );
 
   const vendor = useMemo(
-    () => (rawVendor ? mergeVendorWithOwnerProfile(rawVendor) : undefined),
+    () => (rawVendor ? mergeContactWithOwnerProfile(rawVendor) : undefined),
     [rawVendor]
   );
 
   const allLogs = useMemo(() => {
-    const raw = callLogsMap[vendorId] ?? [];
+    const raw = callLogsMap[contactId] ?? [];
     return raw
       .map((entry) => ({
         ...entry,
         notes: sortNotesNewestFirst(entry.notes.filter((n) => !n.deletedAt)),
       }))
       .sort((a, b) => b.timestampMs - a.timestampMs);
-  }, [callLogsMap, vendorId]);
+  }, [callLogsMap, contactId]);
 
   const hasCallLogs = allLogs.length > 0;
   const hasChatLogs = useMemo(
@@ -207,14 +207,14 @@ export function useVendorController(vendorId: string): VendorControllerResult {
   }, []);
 
   const handleUpdateVendor = useCallback(
-    async (input: UpdateVendorInput) => {
-      const updated = await updateVendor(vendorId, input);
+    async (input: UpdateContactInput) => {
+      const updated = await updateContact(contactId, input);
       setIsEditVendorVisible(false);
       if (updated) {
         showToast('Contact updated');
       }
     },
-    [showToast, updateVendor, vendorId]
+    [showToast, updateContact, contactId]
   );
 
   const handleDeleteVendor = useCallback(
@@ -223,22 +223,23 @@ export function useVendorController(vendorId: string): VendorControllerResult {
         return;
       }
       Alert.alert(
-        `Delete ${vendor.name}?`,
-        'This will permanently remove this contact and its call history from your list.',
+        'Delete 1 contact?',
+        'This contact will be deleted. You can restore it anytime from Profile > Recover.',
         [
           { text: 'Cancel', style: 'cancel' },
           {
             text: 'Delete',
             style: 'destructive',
             onPress: () => {
-              void deleteVendors([vendorId]);
+              void deleteContacts([contactId]);
+              showToast('Contact deleted');
               onDeleted();
             },
           },
         ]
       );
     },
-    [deleteVendors, vendor, vendorId]
+    [contactId, deleteContacts, showToast, vendor]
   );
 
   const openAddNoteDialog = useCallback((logId: string | null) => {
@@ -312,9 +313,9 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     }
     const { id, callLogId } = noteOptionsTarget.note;
     setNoteOptionsTarget(null);
-    void deleteCallNote(vendorId, callLogId ?? null, id);
+    void deleteCallNote(contactId, callLogId ?? null, id);
     showToast('Note deleted');
-  }, [deleteCallNote, noteOptionsTarget, showToast, vendorId]);
+  }, [contactId, deleteCallNote, noteOptionsTarget, showToast]);
 
   const closeNoteDialog = useCallback(() => {
     setNoteDialogState(null);
@@ -336,7 +337,7 @@ export function useVendorController(vendorId: string): VendorControllerResult {
         let calendarOutcome;
         if (activeDialog.mode === 'edit' && activeDialog.noteId) {
           calendarOutcome = await updateCallNote(
-            vendorId,
+            contactId,
             activeDialog.logId,
             activeDialog.noteId,
             text,
@@ -352,7 +353,7 @@ export function useVendorController(vendorId: string): VendorControllerResult {
         } else {
           if (activeDialog.logId) {
             calendarOutcome = await addCallNote(
-              vendorId,
+              contactId,
               activeDialog.logId,
               text,
               followUpAt,
@@ -360,7 +361,7 @@ export function useVendorController(vendorId: string): VendorControllerResult {
             );
           } else {
             calendarOutcome = await addManualNoteEntry(
-              vendorId,
+              contactId,
               text,
               followUpAt,
               syncToCalendar
@@ -379,10 +380,10 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     [
       addCallNote,
       addManualNoteEntry,
+      contactId,
       noteDialogState,
       showToast,
       updateCallNote,
-      vendorId,
     ]
   );
 
@@ -400,17 +401,17 @@ export function useVendorController(vendorId: string): VendorControllerResult {
 
   const handleClearCallLogsOnly = useCallback(async () => {
     setIsClearDialogVisible(false);
-    const clearedCount = await clearVendorEmptyCallLogs(vendorId);
+    const clearedCount = await clearContactEmptyCallLogs(contactId);
     showToast(
       clearedCount > 0 ? 'Call logs cleared (notes kept)' : 'No empty call logs to clear'
     );
-  }, [clearVendorEmptyCallLogs, showToast, vendorId]);
+  }, [clearContactEmptyCallLogs, contactId, showToast]);
 
   const handleClearAllHistory = useCallback(async () => {
     setIsClearDialogVisible(false);
-    await clearVendorCallLogs(vendorId);
+    await clearContactCallLogs(contactId);
     showToast('All history cleared');
-  }, [clearVendorCallLogs, showToast, vendorId]);
+  }, [clearContactCallLogs, contactId, showToast]);
 
   const handleCall = useCallback(async () => {
     if (!vendor) {
@@ -435,7 +436,7 @@ export function useVendorController(vendorId: string): VendorControllerResult {
     if (!vendor) {
       return;
     }
-    await shareTextContent(vendor.name, formatVendorShareMessage(vendor));
+    await shareTextContent(vendor.name, formatContactShareMessage(vendor));
   }, [vendor]);
 
   return {

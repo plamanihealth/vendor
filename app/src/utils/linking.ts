@@ -1,8 +1,9 @@
 import * as Clipboard from 'expo-clipboard';
 import { Linking, Platform, Share } from 'react-native';
 
+import { WEB_BASE_URL } from '../config/site';
 import type { User } from '../models/User';
-import type { Vendor } from '../models/Vendor';
+import type { MyContact } from '../models/Vendor';
 import { CallerIdBridge } from '../native/CallerIdBridge';
 import { normalizePhoneNumber } from './phoneNormalizer';
 
@@ -122,43 +123,64 @@ export async function shareTextContent(title: string, message: string): Promise<
   }
 }
 
-export function formatVendorShareMessage(vendor: Vendor): string {
-  const company = vendor.company?.trim();
-  const headerLine = company ? `*${vendor.name}* (${company})` : `*${vendor.name}*`;
+export interface ShareCardData {
+  name: string;
+  companyName?: string | null;
+  phone?: string | null;
+  location?: string | null;
+}
 
-  const lines: string[] = [headerLine, `📞 ${vendor.phone}`];
+export function formatShareDisplayPhone(phone?: string | null): string {
+  const raw = phone?.trim();
+  if (!raw) {
+    return '';
+  }
+  return normalizePhoneNumber(raw).display || raw;
+}
 
-  const detailParts: string[] = [];
-  if (vendor.location?.trim()) {
-    detailParts.push(vendor.location.trim());
+export function formatShareCardMessage(data: ShareCardData): string {
+  const cleanName = data.name.trim();
+  const cleanCompany = data.companyName?.trim();
+  const formattedPhone = formatShareDisplayPhone(data.phone);
+  const cleanLocation = data.location?.trim();
+
+  const lines: string[] = [];
+  if (cleanName) {
+    lines.push(`👤 ${cleanName}`);
   }
-  if (vendor.services.length > 0) {
-    detailParts.push(vendor.services.join(', '));
+  if (cleanCompany) {
+    lines.push(`🏢 ${cleanCompany}`);
   }
-  if (detailParts.length > 0) {
-    lines.push(`📍 ${detailParts.join(' • ')}`);
+  if (formattedPhone) {
+    lines.push(`📞 ${formattedPhone}`);
+  }
+  if (cleanLocation) {
+    lines.push(`📍 ${cleanLocation}`);
   }
 
   lines.push('');
-  lines.push('Download the app Plamani');
+  lines.push(
+    WEB_BASE_URL ? `📲 Download Plamani — ${WEB_BASE_URL}` : '📲 Download Plamani'
+  );
 
   return lines.join('\n');
 }
 
+export function formatContactShareMessage(
+  contact: Pick<MyContact, 'name' | 'company' | 'phone' | 'location'>
+): string {
+  return formatShareCardMessage({
+    name: contact.name,
+    companyName: contact.company,
+    phone: contact.phone,
+    location: contact.location,
+  });
+}
+
 export function formatUserProfileShareMessage(user: User): string {
-  const company = user.companyName?.trim();
-  const headerLine = company ? `*${user.fullName}* (${company})` : `*${user.fullName}*`;
-
-  const lines: string[] = [headerLine];
-  if (user.phone?.trim()) {
-    lines.push(`📞 ${user.phone.trim()}`);
-  }
-  if (user.services.length > 0) {
-    lines.push(`📍 ${user.services.join(', ')}`);
-  }
-
-  lines.push('');
-  lines.push('Download the app Plamani');
-
-  return lines.join('\n');
+  return formatShareCardMessage({
+    name: user.fullName,
+    companyName: user.companyName,
+    phone: user.phone,
+  });
 }

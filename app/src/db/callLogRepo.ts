@@ -14,7 +14,7 @@ import { enqueueOutboxEvent } from './outboxRepo';
 interface RawCallLogRow {
   id: string;
   user_id: string;
-  vendor_id: string;
+  contact_id: string;
   os_call_key: string | null;
   direction: string;
   duration_seconds: number;
@@ -27,7 +27,7 @@ interface RawCallLogRow {
 
 interface RawNoteRow {
   id: string;
-  vendor_id: string;
+  contact_id: string | null;
   call_log_id: string | null;
   content: string;
   noted_at: string;
@@ -66,7 +66,7 @@ export function fromBackendDirection(
 
 export interface CreateCallLogLocalInput {
   userId: string;
-  vendorId: string;
+  contactId: string;
   direction: CallDirection;
   durationSeconds?: number;
   calledAt?: string;
@@ -107,7 +107,7 @@ async function replacePendingWithDeleteOutbox(
 }
 
 export const callLogRepo = {
-  async getActiveCallLogsByVendorMap(
+  async getActiveCallLogsByContactMap(
     userId?: string
   ): Promise<Record<string, CallLogEntry[]>> {
     const db = await getDatabase();
@@ -130,10 +130,10 @@ export const callLogRepo = {
     );
 
     const noteRows = await db.getAllAsync<RawNoteRow>(
-      `SELECT id, vendor_id, call_log_id, content, noted_at,
+      `SELECT id, contact_id, call_log_id, content, noted_at,
               follow_up_at, follow_up_status, deleted_at, sync_status, updated_at
-       FROM vendor_notes
-       WHERE user_id = ? AND deleted_at IS NULL
+       FROM contact_notes
+       WHERE user_id = ? AND deleted_at IS NULL AND call_log_id IS NOT NULL
        ORDER BY noted_at DESC, created_at DESC`,
       scopedUserId
     );
@@ -146,7 +146,7 @@ export const callLogRepo = {
       const list = notesByLogId.get(note.call_log_id) ?? [];
       list.push({
         id: note.id,
-        vendorId: note.vendor_id,
+        contactId: note.contact_id,
         callLogId: note.call_log_id,
         text: note.content,
         timestamp: formatTimeLabelFromIso(note.noted_at),
@@ -166,7 +166,7 @@ export const callLogRepo = {
       const calledMs = new Date(row.called_at).getTime();
       const entry: CallLogEntry = {
         id: row.id,
-        vendorId: row.vendor_id,
+        contactId: row.contact_id,
         osCallKey: row.os_call_key,
         direction,
         durationSeconds: row.duration_seconds,
@@ -179,9 +179,9 @@ export const callLogRepo = {
         notes: notesByLogId.get(row.id) ?? [],
       };
 
-      const existingList = result[row.vendor_id] ?? [];
+      const existingList = result[row.contact_id] ?? [];
       existingList.push(entry);
-      result[row.vendor_id] = existingList;
+      result[row.contact_id] = existingList;
     }
 
     return result;
@@ -215,7 +215,7 @@ export const callLogRepo = {
           const conflictingKeyPattern = isStateMachineKey ? 'os_cl_%' : 'sm_%';
           const existingCrossSourceCall = await txn.getFirstAsync<{ id: string }>(
             `SELECT id FROM call_logs
-             WHERE vendor_id = ?
+             WHERE contact_id = ?
                AND deleted_at IS NULL
                AND (
                  os_call_key LIKE ?
@@ -223,7 +223,7 @@ export const callLogRepo = {
                )
                AND ABS(strftime('%s', called_at) - strftime('%s', ?)) <= 15
              LIMIT 1`,
-            input.vendorId,
+            input.contactId,
             conflictingKeyPattern,
             calledAt
           );
@@ -235,12 +235,12 @@ export const callLogRepo = {
 
       await txn.runAsync(
         `INSERT INTO call_logs (
-           id, user_id, vendor_id, os_call_key, direction, duration_seconds,
+           id, user_id, contact_id, os_call_key, direction, duration_seconds,
            called_at, sync_status, deleted_at, created_at, updated_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, ?, ?)`,
         logId,
         input.userId,
-        input.vendorId,
+        input.contactId,
         input.osCallKey ?? null,
         backendDirection,
         durationSeconds,
@@ -257,7 +257,7 @@ export const callLogRepo = {
           id: logId,
           clientUpdatedAt: now,
           payload: {
-            vendorId: input.vendorId,
+            contactId: input.contactId,
             osCallKey: input.osCallKey ?? null,
             direction: backendDirection,
             durationSeconds,
@@ -277,7 +277,7 @@ export const callLogRepo = {
     const calledMs = new Date(calledAt).getTime();
     return {
       id: logId,
-      vendorId: input.vendorId,
+      contactId: input.contactId,
       osCallKey: input.osCallKey ?? null,
       direction: input.direction,
       durationSeconds,
@@ -308,7 +308,7 @@ export const callLogRepo = {
     });
   },
 
-  async softDeleteEmptyVendorCallLogsLocally(vendorId: string): Promise<number> {
+  async softDeleteEmptyContactCallLogsLocally(contactId: string): Promise<number> {
     const now = new Date().toISOString();
     let deletedCount = 0;
 
@@ -316,13 +316,13 @@ export const callLogRepo = {
       const emptyRows = await txn.getAllAsync<{ id: string }>(
         `SELECT cl.id
          FROM call_logs cl
-         WHERE cl.vendor_id = ?
+         WHERE cl.contact_id = ?
            AND cl.deleted_at IS NULL
            AND NOT EXISTS (
-             SELECT 1 FROM vendor_notes vn
-             WHERE vn.call_log_id = cl.id AND vn.deleted_at IS NULL
+             SELECT 1 FROM contact_notes cn
+             WHERE cn.call_log_id = cl.id AND cn.deleted_at IS NULL
            )`,
-        vendorId
+        contactId
       );
       if (emptyRows.length === 0) {
         return;
@@ -332,15 +332,15 @@ export const callLogRepo = {
       await txn.runAsync(
         `UPDATE call_logs
          SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
-         WHERE vendor_id = ?
+         WHERE contact_id = ?
            AND deleted_at IS NULL
            AND NOT EXISTS (
-             SELECT 1 FROM vendor_notes vn
-             WHERE vn.call_log_id = call_logs.id AND vn.deleted_at IS NULL
+             SELECT 1 FROM contact_notes cn
+             WHERE cn.call_log_id = call_logs.id AND cn.deleted_at IS NULL
            )`,
         now,
         now,
-        vendorId
+        contactId
       );
 
       await replacePendingWithDeleteOutbox(
@@ -354,18 +354,18 @@ export const callLogRepo = {
     return deletedCount;
   },
 
-  async softDeleteVendorCallLogsLocally(vendorId: string): Promise<number> {
+  async softDeleteContactCallLogsLocally(contactId: string): Promise<number> {
     const now = new Date().toISOString();
     let deletedCount = 0;
 
     await runWriteTransaction(async (txn) => {
       const activeCallRows = await txn.getAllAsync<{ id: string }>(
-        'SELECT id FROM call_logs WHERE vendor_id = ? AND deleted_at IS NULL',
-        vendorId
+        'SELECT id FROM call_logs WHERE contact_id = ? AND deleted_at IS NULL',
+        contactId
       );
       const activeNoteRows = await txn.getAllAsync<{ id: string }>(
-        'SELECT id FROM vendor_notes WHERE vendor_id = ? AND deleted_at IS NULL',
-        vendorId
+        'SELECT id FROM contact_notes WHERE contact_id = ? AND deleted_at IS NULL',
+        contactId
       );
       if (activeCallRows.length === 0 && activeNoteRows.length === 0) {
         return;
@@ -377,10 +377,10 @@ export const callLogRepo = {
         await txn.runAsync(
           `UPDATE call_logs
            SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
-           WHERE vendor_id = ? AND deleted_at IS NULL`,
+           WHERE contact_id = ? AND deleted_at IS NULL`,
           now,
           now,
-          vendorId
+          contactId
         );
 
         await replacePendingWithDeleteOutbox(
@@ -393,12 +393,12 @@ export const callLogRepo = {
 
       if (activeNoteRows.length > 0) {
         await txn.runAsync(
-          `UPDATE vendor_notes
+          `UPDATE contact_notes
            SET deleted_at = ?, sync_status = 'PENDING', updated_at = ?
-           WHERE vendor_id = ? AND deleted_at IS NULL`,
+           WHERE contact_id = ? AND deleted_at IS NULL`,
           now,
           now,
-          vendorId
+          contactId
         );
 
         await replacePendingWithDeleteOutbox(
@@ -410,11 +410,11 @@ export const callLogRepo = {
       }
 
       await txn.runAsync(
-        `UPDATE vendors
+        `UPDATE my_contacts
          SET last_note_snippet = NULL, updated_at = ?
          WHERE id = ?`,
         now,
-        vendorId
+        contactId
       );
     });
 
@@ -458,11 +458,11 @@ export const callLogRepo = {
       for (const dto of serverLogs) {
         await txn.runAsync(
           `INSERT INTO call_logs (
-             id, user_id, vendor_id, os_call_key, direction, duration_seconds,
+             id, user_id, contact_id, os_call_key, direction, duration_seconds,
              called_at, sync_status, deleted_at, created_at, updated_at
            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
-             vendor_id = excluded.vendor_id,
+             contact_id = excluded.contact_id,
              os_call_key = COALESCE(excluded.os_call_key, call_logs.os_call_key),
              direction = excluded.direction,
              duration_seconds = excluded.duration_seconds,
@@ -473,7 +473,7 @@ export const callLogRepo = {
            WHERE call_logs.sync_status != 'PENDING'`,
           dto.id,
           dto.userId,
-          dto.vendorId,
+          dto.contactId,
           dto.osCallKey,
           dto.direction,
           dto.durationSeconds,

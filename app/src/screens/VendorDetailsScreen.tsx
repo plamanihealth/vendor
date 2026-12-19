@@ -18,7 +18,7 @@ import {
 import { AppButton } from '../components/ui/AppButton';
 import { Avatar } from '../components/ui/Avatar';
 import { InfoBanner } from '../components/ui/InfoBanner';
-import { ServiceChip } from '../components/ui/ServiceChip';
+import { ServiceTagsSection } from '../components/ui/ServiceTagsSection';
 import { AddVendorDialog } from '../components/vendor/AddVendorDialog';
 import { CallNoteDialog } from '../components/vendor/CallNoteDialog';
 import { CallTimelineItem } from '../components/vendor/CallTimelineItem';
@@ -200,13 +200,7 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
               </View>
             </View>
 
-            {vendor.services.length > 0 ? (
-              <View style={styles.chipsRow}>
-                {vendor.services.map((service) => (
-                  <ServiceChip key={service} label={service} />
-                ))}
-              </View>
-            ) : null}
+            <ServiceTagsSection services={vendor.services} />
 
             <View style={styles.infoCard}>
               <View style={styles.infoRow}>

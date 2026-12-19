@@ -8,4 +8,5 @@ export type MainStackParamList = {
   VendorDetails: { vendorId: string };
   ProfileSettings: undefined;
   EditProfile: undefined;
+  RecoverContacts: undefined;
 };

@@ -1,6 +1,6 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 
 import { theme } from '../../theme/theme';
 
@@ -9,14 +9,32 @@ export interface ServiceChipProps {
   variant?: 'subtle' | 'fixed';
   showLeadingIcon?: boolean;
   onRemove?: () => void;
+  numberOfLines?: number;
+  maxWidth?: number;
+  style?: ViewStyle;
 }
 
 export const ServiceChip: React.FC<ServiceChipProps> = React.memo(
-  ({ label, variant = 'subtle', showLeadingIcon = false, onRemove }) => {
+  ({
+    label,
+    variant = 'subtle',
+    showLeadingIcon = false,
+    onRemove,
+    numberOfLines,
+    maxWidth,
+    style,
+  }) => {
     const isFixed = variant === 'fixed';
 
     return (
-      <View style={[styles.chip, isFixed ? styles.chipFixed : styles.chipSubtle]}>
+      <View
+        style={[
+          styles.chip,
+          isFixed ? styles.chipFixed : styles.chipSubtle,
+          maxWidth !== undefined ? { maxWidth } : null,
+          style,
+        ]}
+      >
         {showLeadingIcon ? (
           <MaterialIcons
             name="precision-manufacturing"
@@ -25,9 +43,12 @@ export const ServiceChip: React.FC<ServiceChipProps> = React.memo(
           />
         ) : null}
         <Text
+          numberOfLines={numberOfLines}
+          ellipsizeMode={numberOfLines ? 'tail' : undefined}
           style={[
             styles.label,
             isFixed ? styles.labelFixed : styles.labelSubtle,
+            numberOfLines ? styles.labelShrink : styles.labelWrap,
           ]}
         >
           {label}
@@ -58,6 +79,7 @@ const styles = StyleSheet.create({
     borderRadius: theme.radii.full,
     paddingHorizontal: 12,
     paddingVertical: 5,
+    maxWidth: '100%',
   },
   chipSubtle: {
     backgroundColor: theme.colors.surfaceSubtle,
@@ -67,6 +89,12 @@ const styles = StyleSheet.create({
   },
   label: {
     ...theme.typography.labelMd,
+  },
+  labelShrink: {
+    flexShrink: 1,
+  },
+  labelWrap: {
+    flexShrink: 1,
   },
   labelSubtle: {
     color: theme.colors.textSecondary,

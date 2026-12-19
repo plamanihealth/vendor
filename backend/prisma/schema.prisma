@@ -21,28 +21,28 @@ enum FollowUpStatus {
 }
 
 model User {
-  id                    String       @id @default(uuid()) @db.Uuid
-  googleSub             String       @unique
-  email                 String       @unique
+  id                    String        @id @default(uuid()) @db.Uuid
+  googleSub             String        @unique
+  email                 String        @unique
   name                  String
   avatarUrl             String?
   companyName           String?
   phone                 String?
   phoneInt64            BigInt?
-  services              String[]     @default([])
+  services              String[]      @default([])
   callLogsClearedBefore DateTime?
-  createdAt             DateTime     @default(now())
-  updatedAt             DateTime     @updatedAt
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
 
-  vendors  Vendor[]
+  contacts MyContact[]
   callLogs CallLog[]
-  notes    VendorNote[]
+  notes    ContactNote[]
 
   @@index([phoneInt64])
 }
 
-model Vendor {
-  id          String    @id @db.Uuid
+model MyContact {
+  id          String    @id @default(uuid()) @db.Uuid
   userId      String    @db.Uuid
   name        String
   companyName String?
@@ -54,18 +54,18 @@ model Vendor {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  user     User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   callLogs CallLog[]
-  notes    VendorNote[]
+  notes    ContactNote[]
 
   @@index([userId, updatedAt, id])
   @@index([userId, phoneInt64])
 }
 
 model CallLog {
-  id              String        @id @db.Uuid
+  id              String        @id @default(uuid()) @db.Uuid
   userId          String        @db.Uuid
-  vendorId        String        @db.Uuid
+  contactId       String        @db.Uuid
   osCallKey       String?
   direction       CallDirection
   durationSeconds Int           @default(0)
@@ -74,20 +74,20 @@ model CallLog {
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
-  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  vendor Vendor       @relation(fields: [vendorId], references: [id], onDelete: Cascade)
-  notes  VendorNote[]
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contact MyContact     @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  notes   ContactNote[]
 
   @@unique([userId, osCallKey])
   @@index([userId, calledAt(sort: Desc), id])
-  @@index([vendorId, calledAt(sort: Desc), id])
+  @@index([contactId, calledAt(sort: Desc), id])
   @@index([userId, updatedAt, id])
 }
 
-model VendorNote {
+model ContactNote {
   id             String          @id @default(uuid()) @db.Uuid
   userId         String          @db.Uuid
-  vendorId       String          @db.Uuid
+  contactId      String?         @db.Uuid
   callLogId      String?         @db.Uuid
   content        String
   notedAt        DateTime
@@ -97,12 +97,12 @@ model VendorNote {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
-  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  vendor  Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
-  callLog CallLog? @relation(fields: [callLogId], references: [id], onDelete: SetNull)
+  user    User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contact MyContact? @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  callLog CallLog?   @relation(fields: [callLogId], references: [id], onDelete: SetNull)
 
   @@index([userId, updatedAt, id])
   @@index([callLogId, notedAt])
-  @@index([vendorId, notedAt])
+  @@index([contactId, notedAt])
   @@index([userId, followUpStatus, followUpAt])
 }

@@ -1,26 +1,26 @@
-import type { Prisma, Vendor } from '@prisma/client';
+import type { MyContact, Prisma } from '@prisma/client';
 
 import { buildDeltaCursorFilter } from '../../common/schemas/sync.schema';
 import { prisma } from '../../lib/prisma';
 import type { KeysetCursor } from '../../utils/cursor.util';
 import type { SerializedOwnerPublicProfile } from '../../utils/serializer.util';
 
-export class VendorRepository {
+export class ContactRepository {
   async findById(
     id: string,
     tx: Prisma.TransactionClient = prisma
-  ): Promise<Vendor | null> {
-    return tx.vendor.findUnique({ where: { id } });
+  ): Promise<MyContact | null> {
+    return tx.myContact.findUnique({ where: { id } });
   }
 
   async findOwnedActiveById(
     userId: string,
-    vendorId: string,
+    contactId: string,
     tx: Prisma.TransactionClient = prisma
-  ): Promise<Vendor | null> {
-    return tx.vendor.findFirst({
+  ): Promise<MyContact | null> {
+    return tx.myContact.findFirst({
       where: {
-        id: vendorId,
+        id: contactId,
         userId,
         deletedAt: null,
       },
@@ -30,31 +30,31 @@ export class VendorRepository {
   async findOwnedActiveByPhoneInt64(
     userId: string,
     phoneInt64: bigint,
-    excludeVendorId?: string,
+    excludeContactId?: string,
     tx: Prisma.TransactionClient = prisma
-  ): Promise<Vendor | null> {
-    return tx.vendor.findFirst({
+  ): Promise<MyContact | null> {
+    return tx.myContact.findFirst({
       where: {
         userId,
         phoneInt64,
         deletedAt: null,
-        ...(excludeVendorId ? { id: { not: excludeVendorId } } : {}),
+        ...(excludeContactId ? { id: { not: excludeContactId } } : {}),
       },
     });
   }
 
   async findOwnedByIds(
     userId: string,
-    vendorIds: string[],
+    contactIds: string[],
     tx: Prisma.TransactionClient = prisma
-  ): Promise<Vendor[]> {
-    if (vendorIds.length === 0) {
+  ): Promise<MyContact[]> {
+    if (contactIds.length === 0) {
       return [];
     }
-    return tx.vendor.findMany({
+    return tx.myContact.findMany({
       where: {
         userId,
-        id: { in: vendorIds },
+        id: { in: contactIds },
       },
     });
   }
@@ -62,8 +62,8 @@ export class VendorRepository {
   async findOwnedActiveByUser(
     userId: string,
     tx: Prisma.TransactionClient = prisma
-  ): Promise<Vendor[]> {
-    return tx.vendor.findMany({
+  ): Promise<MyContact[]> {
+    return tx.myContact.findMany({
       where: {
         userId,
         deletedAt: null,
@@ -72,19 +72,32 @@ export class VendorRepository {
     });
   }
 
-  async createVendor(
-    data: Prisma.VendorUncheckedCreateInput,
+  async findOwnedDeletedByUser(
+    userId: string,
     tx: Prisma.TransactionClient = prisma
-  ): Promise<Vendor> {
-    return tx.vendor.create({ data });
+  ): Promise<MyContact[]> {
+    return tx.myContact.findMany({
+      where: {
+        userId,
+        deletedAt: { not: null },
+      },
+      orderBy: [{ deletedAt: 'desc' }, { updatedAt: 'desc' }],
+    });
   }
 
-  async updateVendor(
-    id: string,
-    data: Prisma.VendorUncheckedUpdateInput,
+  async createContact(
+    data: Prisma.MyContactUncheckedCreateInput,
     tx: Prisma.TransactionClient = prisma
-  ): Promise<Vendor> {
-    return tx.vendor.update({
+  ): Promise<MyContact> {
+    return tx.myContact.create({ data });
+  }
+
+  async updateContact(
+    id: string,
+    data: Prisma.MyContactUncheckedUpdateInput,
+    tx: Prisma.TransactionClient = prisma
+  ): Promise<MyContact> {
+    return tx.myContact.update({
       where: { id },
       data,
     });
@@ -92,25 +105,26 @@ export class VendorRepository {
 
   async hardDeleteWithCascade(
     userId: string,
-    vendorId: string,
+    contactId: string,
     tx: Prisma.TransactionClient = prisma
-  ): Promise<Vendor> {
-    await tx.vendorNote.deleteMany({
+  ): Promise<MyContact> {
+    // Deletes only notes linked to this contact; standalone notes (contactId = null) stay untouched.
+    await tx.contactNote.deleteMany({
       where: {
         userId,
-        vendorId,
+        contactId,
       },
     });
 
     await tx.callLog.deleteMany({
       where: {
         userId,
-        vendorId,
+        contactId,
       },
     });
 
-    return tx.vendor.delete({
-      where: { id: vendorId },
+    return tx.myContact.delete({
+      where: { id: contactId },
     });
   }
 
@@ -119,10 +133,10 @@ export class VendorRepository {
     since?: Date;
     cursor?: KeysetCursor;
     limit: number;
-  }): Promise<Vendor[]> {
+  }): Promise<MyContact[]> {
     const deltaFilter = buildDeltaCursorFilter(params.since, params.cursor);
 
-    return prisma.vendor.findMany({
+    return prisma.myContact.findMany({
       where: {
         userId: params.userId,
         ...deltaFilter,
@@ -182,4 +196,4 @@ export class VendorRepository {
   }
 }
 
-export const vendorRepository = new VendorRepository();
+export const contactRepository = new ContactRepository();

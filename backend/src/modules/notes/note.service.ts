@@ -7,11 +7,11 @@ import { prisma } from '../../lib/prisma';
 import { decodeCursor } from '../../utils/cursor.util';
 import {
   buildKeysetSlice,
-  type SerializedVendorNote,
-  serializeVendorNote,
+  type SerializedContactNote,
+  serializeContactNote,
 } from '../../utils/serializer.util';
 import { callLogRepository } from '../callLogs/callLog.repository';
-import { vendorRepository } from '../vendors/vendor.repository';
+import { contactRepository } from '../contacts/contact.repository';
 import { noteRepository } from './note.repository';
 import type { NoteDeltaPullQuery, NoteSyncPushBody } from './note.schema';
 
@@ -21,7 +21,7 @@ export interface NoteSyncPushResult {
 }
 
 export interface NoteDeltaPullResult {
-  notes: SerializedVendorNote[];
+  notes: SerializedContactNote[];
   nextCursor: string | null;
   hasMore: boolean;
   serverTimestamp: string;
@@ -35,20 +35,23 @@ export class NoteService {
     const appliedMutationIds: string[] = [];
 
     await prisma.$transaction(async (tx) => {
-      const upsertVendorIds = Array.from(
+      const upsertContactIds = Array.from(
         new Set(
           body.mutations
-            .filter((m) => m.op === 'UPSERT' && m.payload?.vendorId)
-            .map((m) => m.payload!.vendorId)
+            .filter(
+              (m): m is typeof m & { payload: { contactId: string } } =>
+                m.op === 'UPSERT' && Boolean(m.payload?.contactId)
+            )
+            .map((m) => m.payload.contactId)
         )
       );
 
-      const ownedVendors = await vendorRepository.findOwnedByIds(
+      const ownedContacts = await contactRepository.findOwnedByIds(
         userId,
-        upsertVendorIds,
+        upsertContactIds,
         tx
       );
-      const ownedVendorIdSet = new Set(ownedVendors.map((v) => v.id));
+      const ownedContactIdSet = new Set(ownedContacts.map((c) => c.id));
 
       for (const mutation of body.mutations) {
         const clientUpdatedAt = new Date(mutation.clientUpdatedAt);
@@ -59,16 +62,8 @@ export class NoteService {
         }
 
         if (mutation.op === 'DELETE') {
-          if (existing && existing.deletedAt === null) {
-            const deleteTimestamp = new Date();
-            await noteRepository.updateNote(
-              existing.id,
-              {
-                deletedAt: deleteTimestamp,
-                updatedAt: deleteTimestamp,
-              },
-              tx
-            );
+          if (existing) {
+            await noteRepository.deleteNote(existing.id, tx);
           }
           appliedMutationIds.push(mutation.mutationId);
           continue;
@@ -85,14 +80,17 @@ export class NoteService {
           );
         }
 
-        if (!ownedVendorIdSet.has(mutation.payload.vendorId)) {
+        const resolvedContactId = mutation.payload.contactId ?? null;
+        if (resolvedContactId && !ownedContactIdSet.has(resolvedContactId)) {
           throw new NotFoundError(
-            `Vendor ${mutation.payload.vendorId} not found for user`
+            `Contact ${resolvedContactId} not found for user`
           );
         }
 
-        let resolvedCallLogId: string | null = mutation.payload.callLogId ?? null;
-        if (resolvedCallLogId) {
+        let resolvedCallLogId: string | null = resolvedContactId
+          ? (mutation.payload.callLogId ?? null)
+          : null;
+        if (resolvedCallLogId && resolvedContactId) {
           const callLog = await callLogRepository.findById(
             resolvedCallLogId,
             tx
@@ -100,9 +98,9 @@ export class NoteService {
           if (
             !callLog ||
             callLog.userId !== userId ||
-            callLog.vendorId !== mutation.payload.vendorId
+            callLog.contactId !== resolvedContactId
           ) {
-            // CallLog may have been cleared/deleted concurrently; preserve note on vendor (SetNull parity).
+            // CallLog may have been cleared/deleted concurrently; preserve note on contact (SetNull parity).
             resolvedCallLogId = null;
           }
         }
@@ -124,7 +122,7 @@ export class NoteService {
           await noteRepository.updateNote(
             existing.id,
             {
-              vendorId: mutation.payload.vendorId,
+              contactId: resolvedContactId,
               callLogId: resolvedCallLogId,
               content: mutation.payload.content,
               notedAt,
@@ -140,7 +138,7 @@ export class NoteService {
             {
               id: mutation.id,
               userId,
-              vendorId: mutation.payload.vendorId,
+              contactId: resolvedContactId,
               callLogId: resolvedCallLogId,
               content: mutation.payload.content,
               notedAt,
@@ -181,7 +179,7 @@ export class NoteService {
       rows,
       query.limit,
       (row) => row.updatedAt,
-      serializeVendorNote
+      serializeContactNote
     );
 
     return {

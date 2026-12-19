@@ -11,7 +11,7 @@ export const followUpStatusSchema = z.enum(['PENDING', 'DONE', 'CLEARED']);
 export type FollowUpStatus = z.infer<typeof followUpStatusSchema>;
 
 export const notePayloadSchema = z.object({
-  vendorId: uuidSchema,
+  contactId: uuidSchema.nullable().optional(),
   callLogId: uuidSchema.nullable().optional(),
   content: z.string().trim().min(1, 'Note content cannot be empty').max(4000),
   notedAt: isoDateTimeSchema,

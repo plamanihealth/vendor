@@ -1,10 +1,10 @@
 import type {
   CallDirection,
   CallLog,
+  ContactNote,
   FollowUpStatus,
+  MyContact,
   User,
-  Vendor,
-  VendorNote,
 } from '@prisma/client';
 
 import { encodeCursor } from './cursor.util';
@@ -30,7 +30,7 @@ export interface SerializedOwnerPublicProfile {
   avatarUrl: string | null;
 }
 
-export interface SerializedVendor {
+export interface SerializedMyContact {
   id: string;
   userId: string;
   name: string;
@@ -45,10 +45,10 @@ export interface SerializedVendor {
   updatedAt: string;
 }
 
-export interface SerializedVendorNote {
+export interface SerializedContactNote {
   id: string;
   userId: string;
-  vendorId: string;
+  contactId: string | null;
   callLogId: string | null;
   content: string;
   notedAt: string;
@@ -62,7 +62,7 @@ export interface SerializedVendorNote {
 export interface SerializedCallLog {
   id: string;
   userId: string;
-  vendorId: string;
+  contactId: string;
   osCallKey: string | null;
   direction: CallDirection;
   durationSeconds: number;
@@ -70,7 +70,7 @@ export interface SerializedCallLog {
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
-  notes?: SerializedVendorNote[];
+  notes?: SerializedContactNote[];
 }
 
 export function serializeUser(user: User): SerializedUser {
@@ -91,31 +91,31 @@ export function serializeUser(user: User): SerializedUser {
   };
 }
 
-export function serializeVendor(
-  vendor: Vendor,
+export function serializeMyContact(
+  contact: MyContact,
   ownerProfile: SerializedOwnerPublicProfile | null = null
-): SerializedVendor {
+): SerializedMyContact {
   return {
-    id: vendor.id,
-    userId: vendor.userId,
-    name: vendor.name,
-    companyName: vendor.companyName,
-    memoryTag: vendor.memoryTag,
-    phoneRaw: vendor.phoneRaw,
-    phoneE164: vendor.phoneE164,
-    phoneInt64: vendor.phoneInt64.toString(),
+    id: contact.id,
+    userId: contact.userId,
+    name: contact.name,
+    companyName: contact.companyName,
+    memoryTag: contact.memoryTag,
+    phoneRaw: contact.phoneRaw,
+    phoneE164: contact.phoneE164,
+    phoneInt64: contact.phoneInt64.toString(),
     ownerProfile,
-    deletedAt: vendor.deletedAt ? vendor.deletedAt.toISOString() : null,
-    createdAt: vendor.createdAt.toISOString(),
-    updatedAt: vendor.updatedAt.toISOString(),
+    deletedAt: contact.deletedAt ? contact.deletedAt.toISOString() : null,
+    createdAt: contact.createdAt.toISOString(),
+    updatedAt: contact.updatedAt.toISOString(),
   };
 }
 
-export function serializeVendorNote(note: VendorNote): SerializedVendorNote {
+export function serializeContactNote(note: ContactNote): SerializedContactNote {
   return {
     id: note.id,
     userId: note.userId,
-    vendorId: note.vendorId,
+    contactId: note.contactId,
     callLogId: note.callLogId,
     content: note.content,
     notedAt: note.notedAt.toISOString(),
@@ -128,12 +128,12 @@ export function serializeVendorNote(note: VendorNote): SerializedVendorNote {
 }
 
 export function serializeCallLog(
-  log: CallLog & { notes?: VendorNote[] }
+  log: CallLog & { notes?: ContactNote[] }
 ): SerializedCallLog {
   const base: SerializedCallLog = {
     id: log.id,
     userId: log.userId,
-    vendorId: log.vendorId,
+    contactId: log.contactId,
     osCallKey: log.osCallKey,
     direction: log.direction,
     durationSeconds: log.durationSeconds,
@@ -144,7 +144,7 @@ export function serializeCallLog(
   };
 
   if (log.notes) {
-    base.notes = log.notes.map(serializeVendorNote);
+    base.notes = log.notes.map(serializeContactNote);
   }
 
   return base;

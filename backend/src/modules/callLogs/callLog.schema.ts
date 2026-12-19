@@ -10,7 +10,7 @@ import {
 export const callDirectionSchema = z.enum(['INCOMING', 'OUTGOING', 'MISSED', 'MANUAL']);
 
 export const callLogPayloadSchema = z.object({
-  vendorId: uuidSchema,
+  contactId: uuidSchema,
   osCallKey: z.string().trim().min(1).max(160).nullable().optional(),
   direction: callDirectionSchema,
   durationSeconds: z.number().int().min(0).default(0),
@@ -26,7 +26,7 @@ export const callLogDeltaPullQuerySchema = deltaPullQuerySchema;
 export type CallLogDeltaPullQuery = z.infer<typeof callLogDeltaPullQuerySchema>;
 
 export const callLogHistoryQuerySchema = z.object({
-  vendorId: uuidSchema.optional(),
+  contactId: uuidSchema.optional(),
   direction: z.enum(['ALL', 'MISSED']).default('ALL'),
   limit: z.coerce.number().int().min(1).max(100).default(50),
   cursor: z.string().min(1).optional(),
@@ -35,7 +35,7 @@ export const callLogHistoryQuerySchema = z.object({
 export type CallLogHistoryQuery = z.infer<typeof callLogHistoryQuerySchema>;
 
 export const clearCallLogsQuerySchema = z.object({
-  vendorId: uuidSchema.optional(),
+  contactId: uuidSchema.optional(),
 });
 
 export type ClearCallLogsQuery = z.infer<typeof clearCallLogsQuerySchema>;

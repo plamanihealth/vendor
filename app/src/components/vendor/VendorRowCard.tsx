@@ -3,19 +3,19 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { CallLogEntry } from '../../models/CallLog';
-import type { CallDirection, Vendor } from '../../models/Vendor';
+import type { CallDirection, MyContact } from '../../models/Vendor';
 import { theme } from '../../theme/theme';
 import { Avatar } from '../ui/Avatar';
 
 export interface VendorRowCardProps {
-  vendor: Vendor;
+  contact: MyContact;
   variant?: 'recents' | 'contacts';
   callLog?: CallLogEntry;
   isSelectionMode?: boolean;
   isSelected?: boolean;
-  onPress: (vendor: Vendor) => void;
-  onLongPress?: (vendor: Vendor) => void;
-  onCallPress: (vendor: Vendor) => void;
+  onPress: (contact: MyContact) => void;
+  onLongPress?: (contact: MyContact) => void;
+  onCallPress: (contact: MyContact) => void;
 }
 
 const DIRECTION_ICON_MAP: Record<CallDirection, keyof typeof MaterialIcons.glyphMap> = {
@@ -27,7 +27,7 @@ const DIRECTION_ICON_MAP: Record<CallDirection, keyof typeof MaterialIcons.glyph
 
 export const VendorRowCard: React.FC<VendorRowCardProps> = React.memo(
   ({
-    vendor,
+    contact,
     variant = 'recents',
     callLog,
     isSelectionMode = false,
@@ -36,10 +36,10 @@ export const VendorRowCard: React.FC<VendorRowCardProps> = React.memo(
     onLongPress,
     onCallPress,
   }) => {
-    const direction = callLog?.direction ?? vendor.callDirection;
-    const timeLabel = callLog?.timeLabel ?? vendor.lastCallTime;
+    const direction = callLog?.direction ?? contact.callDirection;
+    const timeLabel = callLog?.timeLabel ?? contact.lastCallTime;
     const isMissed = direction === 'missed';
-    const memoryTagText = vendor.memoryTag.trim();
+    const memoryTagText = contact.memoryTag.trim();
 
     const directionColor =
       direction === 'incoming'
@@ -52,11 +52,11 @@ export const VendorRowCard: React.FC<VendorRowCardProps> = React.memo(
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={
-          memoryTagText ? `${vendor.name}, ${memoryTagText}` : vendor.name
+          memoryTagText ? `${contact.name}, ${memoryTagText}` : contact.name
         }
         accessibilityState={isSelectionMode ? { selected: isSelected } : undefined}
-        onPress={() => onPress(vendor)}
-        onLongPress={onLongPress ? () => onLongPress(vendor) : undefined}
+        onPress={() => onPress(contact)}
+        onLongPress={onLongPress ? () => onLongPress(contact) : undefined}
         delayLongPress={300}
         style={({ pressed }) => [
           styles.row,
@@ -78,15 +78,15 @@ export const VendorRowCard: React.FC<VendorRowCardProps> = React.memo(
         ) : null}
 
         <Avatar
-          name={vendor.name}
-          imageUri={'avatarUri' in vendor && typeof vendor.avatarUri === 'string' ? vendor.avatarUri : undefined}
+          name={contact.name}
+          imageUri={'avatarUri' in contact && typeof contact.avatarUri === 'string' ? contact.avatarUri : undefined}
           size="md"
-          tone={vendor.avatarTone ?? 'secondary'}
+          tone={contact.avatarTone ?? 'secondary'}
         />
 
         <View style={styles.infoColumn}>
           <Text numberOfLines={1} style={styles.vendorName}>
-            {vendor.name}
+            {contact.name}
           </Text>
           {memoryTagText ? (
             <Text numberOfLines={1} style={styles.memoryTag}>
@@ -110,9 +110,9 @@ export const VendorRowCard: React.FC<VendorRowCardProps> = React.memo(
 
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Call ${vendor.name}`}
+              accessibilityLabel={`Call ${contact.name}`}
               hitSlop={6}
-              onPress={() => onCallPress(vendor)}
+              onPress={() => onCallPress(contact)}
               style={({ pressed }) => [styles.callButton, pressed && styles.callButtonPressed]}
             >
               <MaterialIcons name="call" size={20} color={theme.colors.secondary} />
@@ -121,9 +121,9 @@ export const VendorRowCard: React.FC<VendorRowCardProps> = React.memo(
         ) : !isSelectionMode ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`Call ${vendor.name}`}
+            accessibilityLabel={`Call ${contact.name}`}
             hitSlop={6}
-            onPress={() => onCallPress(vendor)}
+            onPress={() => onCallPress(contact)}
             style={({ pressed }) => [styles.callButton, pressed && styles.callButtonPressed]}
           >
             <MaterialIcons name="call" size={20} color={theme.colors.secondary} />

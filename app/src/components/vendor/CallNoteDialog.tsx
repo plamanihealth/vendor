@@ -4,6 +4,7 @@ import DateTimePicker, {
 } from '@react-native-community/datetimepicker';
 import React, { useEffect, useState } from 'react';
 import {
+  Alert,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -24,11 +25,23 @@ import { AppButton } from '../ui/AppButton';
 export interface CallNoteDialogProps {
   visible: boolean;
   mode: 'create' | 'edit';
+  requireFollowUp?: boolean;
   initialText: string;
   initialFollowUpAt?: string | null;
   initialSyncToCalendar?: boolean;
   onClose: () => void;
   onSave: (text: string, followUpAt: string | null, syncToCalendar: boolean) => void;
+  onDelete?: () => void;
+}
+
+function getDefaultStandaloneFollowUpDate(): Date {
+  const next = new Date();
+  next.setSeconds(0, 0);
+  next.setMinutes(next.getMinutes() + 30);
+  if (next.getMinutes() > 0) {
+    next.setHours(next.getHours() + 1, 0, 0, 0);
+  }
+  return next;
 }
 
 function getDefaultPickerDate(initialIso: string | null): Date {
@@ -48,16 +61,26 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
   ({
     visible,
     mode,
+    requireFollowUp = false,
     initialText,
     initialFollowUpAt = null,
     initialSyncToCalendar = false,
     onClose,
     onSave,
+    onDelete,
   }) => {
+    const resolvedInitialFollowUp =
+      initialFollowUpAt ??
+      (requireFollowUp && mode === 'create'
+        ? getDefaultStandaloneFollowUpDate().toISOString()
+        : null);
+
     const [text, setText] = useState(initialText);
-    const [followUpAt, setFollowUpAt] = useState<string | null>(initialFollowUpAt);
+    const [followUpAt, setFollowUpAt] = useState<string | null>(
+      resolvedInitialFollowUp
+    );
     const [syncToCalendar, setSyncToCalendar] = useState(
-      Boolean(initialSyncToCalendar && initialFollowUpAt)
+      Boolean(initialSyncToCalendar && resolvedInitialFollowUp)
     );
     const [calendarHint, setCalendarHint] = useState<{
       message: string;
@@ -67,23 +90,28 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
     const [androidPickerStep, setAndroidPickerStep] = useState<'none' | 'date' | 'time'>('none');
     const [iosPickerVisible, setIosPickerVisible] = useState(false);
     const [pendingPickerDate, setPendingPickerDate] = useState<Date>(() =>
-      getDefaultPickerDate(initialFollowUpAt)
+      getDefaultPickerDate(resolvedInitialFollowUp)
     );
     const [errorText, setErrorText] = useState<string | null>(null);
 
     useEffect(() => {
       if (visible) {
+        const nextFollowUp =
+          initialFollowUpAt ??
+          (requireFollowUp && mode === 'create'
+            ? getDefaultStandaloneFollowUpDate().toISOString()
+            : null);
         setText(initialText);
-        setFollowUpAt(initialFollowUpAt ?? null);
-        setSyncToCalendar(Boolean(initialSyncToCalendar && initialFollowUpAt));
+        setFollowUpAt(nextFollowUp);
+        setSyncToCalendar(Boolean(initialSyncToCalendar && nextFollowUp));
         setCalendarHint(null);
         setIsCheckingCalendarPerm(false);
         setAndroidPickerStep('none');
         setIosPickerVisible(false);
-        setPendingPickerDate(getDefaultPickerDate(initialFollowUpAt ?? null));
+        setPendingPickerDate(getDefaultPickerDate(nextFollowUp));
         setErrorText(null);
       }
-    }, [initialFollowUpAt, initialSyncToCalendar, initialText, visible]);
+    }, [initialFollowUpAt, initialSyncToCalendar, initialText, mode, requireFollowUp, visible]);
 
     const handleOpenDirectPicker = (): void => {
       const seed = getDefaultPickerDate(followUpAt);
@@ -187,9 +215,34 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
         setErrorText('Please enter a note before saving.');
         return;
       }
+      if (requireFollowUp && !followUpAt) {
+        setErrorText('Choose a follow-up date and time to save.');
+        return;
+      }
 
       onSave(trimmed, followUpAt, Boolean(followUpAt && syncToCalendar));
     };
+
+    const handleConfirmDelete = (): void => {
+      if (!onDelete) {
+        return;
+      }
+      const isFollowUpDelete = requireFollowUp || Boolean(initialFollowUpAt || followUpAt);
+      Alert.alert(
+        isFollowUpDelete ? 'Delete follow-up?' : 'Delete note?',
+        'This action cannot be undone.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Delete',
+            style: 'destructive',
+            onPress: onDelete,
+          },
+        ]
+      );
+    };
+
+    const isSaveDisabled = requireFollowUp && !followUpAt;
 
     return (
       <Modal
@@ -207,7 +260,13 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
           <View style={styles.card}>
             <View style={styles.header}>
               <Text style={styles.title}>
-                {mode === 'edit' ? 'Edit Note' : 'Add Note'}
+                {mode === 'edit'
+                  ? requireFollowUp
+                    ? 'Edit Follow-Up'
+                    : 'Edit Note'
+                  : requireFollowUp
+                    ? 'New Follow-Up'
+                    : 'Add Note'}
               </Text>
               <Pressable
                 accessibilityRole="button"
@@ -225,7 +284,11 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
                 autoFocus
                 multiline
                 numberOfLines={4}
-                placeholder="Add pricing quote, meeting update, or follow-up..."
+                placeholder={
+                  requireFollowUp
+                    ? 'e.g., Call supplier, order stock, review quote...'
+                    : 'Add pricing quote, meeting update, or follow-up...'
+                }
                 placeholderTextColor={theme.colors.textOutline}
                 style={[styles.input, Boolean(errorText) && styles.inputError]}
                 value={text}
@@ -255,23 +318,25 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
                         {formatFollowUpDateTime(followUpAt)}
                       </Text>
                     </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Clear follow-up date"
-                      hitSlop={8}
-                      onPress={() => {
-                        setFollowUpAt(null);
-                        setSyncToCalendar(false);
-                        setCalendarHint(null);
-                        setIosPickerVisible(false);
-                      }}
-                    >
-                      <MaterialIcons
-                        name="close"
-                        size={14}
-                        color={theme.colors.actionBlue}
-                      />
-                    </Pressable>
+                    {!requireFollowUp ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Clear follow-up date"
+                        hitSlop={8}
+                        onPress={() => {
+                          setFollowUpAt(null);
+                          setSyncToCalendar(false);
+                          setCalendarHint(null);
+                          setIosPickerVisible(false);
+                        }}
+                      >
+                        <MaterialIcons
+                          name="close"
+                          size={14}
+                          color={theme.colors.actionBlue}
+                        />
+                      </Pressable>
+                    ) : null}
                   </View>
                 ) : (
                   <Pressable
@@ -291,6 +356,14 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
                   </Pressable>
                 )}
               </View>
+
+              {requireFollowUp ? (
+                <Text style={styles.requiredHint}>
+                  {mode === 'edit'
+                    ? 'Date & time stay required for personal follow-ups. Mark Done or Delete to remove.'
+                    : 'Date & time required. Tap the date pill above to change.'}
+                </Text>
+              ) : null}
 
               {followUpAt && Platform.OS === 'android' ? (
                 <View style={styles.calendarToggleBox}>
@@ -367,19 +440,48 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
                 </View>
               ) : null}
 
-              <View style={styles.actions}>
-                <AppButton
-                  label="Cancel"
-                  variant="ghost"
-                  onPress={onClose}
-                  height={44}
-                />
-                <AppButton
-                  label="Save Note"
-                  variant="primary"
-                  onPress={handleSubmit}
-                  height={44}
-                />
+              <View
+                style={[
+                  styles.actions,
+                  mode === 'edit' && onDelete && styles.actionsSpread,
+                ]}
+              >
+                {mode === 'edit' && onDelete ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Delete note"
+                    onPress={handleConfirmDelete}
+                    style={({ pressed }) => [
+                      styles.deleteBtn,
+                      pressed && styles.deleteBtnPressed,
+                    ]}
+                  >
+                    <MaterialIcons
+                      name="delete-outline"
+                      size={18}
+                      color={theme.colors.dangerCritical}
+                    />
+                    <Text style={styles.deleteBtnText}>Delete</Text>
+                  </Pressable>
+                ) : null}
+
+                <View style={styles.rightActions}>
+                  {mode !== 'edit' ? (
+                    <AppButton
+                      label="Cancel"
+                      variant="ghost"
+                      onPress={onClose}
+                      height={44}
+                    />
+                  ) : null}
+                  <AppButton
+                    label={requireFollowUp ? 'Save Follow-Up' : 'Save Note'}
+                    variant="primary"
+                    disabled={isSaveDisabled}
+                    onPress={handleSubmit}
+                    height={44}
+                  />
+                </View>
               </View>
             </View>
           </View>
@@ -523,6 +625,11 @@ const styles = StyleSheet.create({
     color: theme.colors.actionBlue,
     fontWeight: '600',
   },
+  requiredHint: {
+    ...theme.typography.labelSm,
+    color: theme.colors.textMuted,
+    paddingHorizontal: theme.spacing.spaceXs,
+  },
   iosPickerWrap: {
     marginTop: 4,
   },
@@ -571,7 +678,30 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
-    gap: theme.spacing.gutterSm,
     marginTop: theme.spacing.spaceSm,
+  },
+  actionsSpread: {
+    justifyContent: 'space-between',
+  },
+  rightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.gutterSm,
+  },
+  deleteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: theme.radii.md,
+  },
+  deleteBtnPressed: {
+    backgroundColor: theme.colors.dangerContainerSoft,
+  },
+  deleteBtnText: {
+    ...theme.typography.labelMd,
+    color: theme.colors.dangerCritical,
+    fontWeight: '600',
   },
 });

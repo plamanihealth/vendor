@@ -1,20 +1,15 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import React, { useCallback, useEffect, useState } from 'react';
-import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { ScreenWrapper } from '../components/layout/ScreenWrapper';
 import { Avatar } from '../components/ui/Avatar';
 import { LogoutConfirmSheet } from '../components/ui/LogoutConfirmSheet';
 import type { MainStackParamList } from '../navigation/types';
-import {
-  CallerIdBridge,
-  type CallerIdStatus,
-  DEFAULT_CALLER_ID_STATUS,
-} from '../native/CallerIdBridge';
 import { useAuthStore } from '../store/useAuthStore';
+import { useVendorStore } from '../store/useVendorStore';
 import { theme } from '../theme/theme';
-import { openDevicePermissionSettings } from '../utils/callerIdPermissions';
 import { formatUserProfileShareMessage, shareTextContent } from '../utils/linking';
 
 type Props = NativeStackScreenProps<MainStackParamList, 'ProfileSettings'>;
@@ -22,27 +17,10 @@ type Props = NativeStackScreenProps<MainStackParamList, 'ProfileSettings'>;
 export const ProfileSettingsScreen: React.FC<Props> = ({ navigation }) => {
   const user = useAuthStore((state) => state.user);
   const logout = useAuthStore((state) => state.logout);
-  const [isLogoutSheetOpen, setIsLogoutSheetOpen] = useState(false);
-  const [callerIdStatus, setCallerIdStatus] = useState<CallerIdStatus>(
-    DEFAULT_CALLER_ID_STATUS
+  const deletedContactsCount = useVendorStore(
+    (state) => state.deletedContacts.length
   );
-
-  const refreshCallerIdStatus = useCallback(async () => {
-    const status = await CallerIdBridge.getStatus();
-    setCallerIdStatus(status);
-  }, []);
-
-  useEffect(() => {
-    void refreshCallerIdStatus();
-    const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
-        void refreshCallerIdStatus();
-      }
-    });
-    return () => {
-      sub.remove();
-    };
-  }, [refreshCallerIdStatus]);
+  const [isLogoutSheetOpen, setIsLogoutSheetOpen] = useState(false);
 
   const handleShareProfile = useCallback(() => {
     void shareTextContent(
@@ -113,34 +91,37 @@ export const ProfileSettingsScreen: React.FC<Props> = ({ navigation }) => {
             <MaterialIcons name="chevron-right" size={20} color={theme.colors.textOutline} />
           </Pressable>
 
-          {callerIdStatus.isSupported && callerIdStatus.platform === 'android' ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                void openDevicePermissionSettings();
-              }}
-              style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
-            >
-              <View style={styles.menuLeft}>
-                <View style={styles.menuIconTile}>
-                  <MaterialIcons
-                    name="battery-saver"
-                    size={20}
-                    color={theme.colors.actionBlue}
-                  />
-                </View>
-                <View style={styles.menuTitleCol}>
-                  <Text style={styles.menuTitle}>Background Caller ID</Text>
-                  <Text style={styles.menuSubtitle}>
-                    {callerIdStatus.isIgnoringBatteryOptimizations
-                      ? 'Background access is active'
-                      : 'Allow background access so Caller ID works reliably when the app is closed'}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => navigation.navigate('RecoverContacts')}
+            style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
+          >
+            <View style={styles.menuLeft}>
+              <View style={styles.menuIconTile}>
+                <MaterialIcons
+                  name="restore-from-trash"
+                  size={20}
+                  color={theme.colors.actionBlue}
+                />
+              </View>
+              <View style={styles.menuTitleCol}>
+                <Text style={styles.menuTitle}>Recover</Text>
+                <Text style={styles.menuSubtitle}>
+                  Restore or permanently delete contacts
+                </Text>
+              </View>
+            </View>
+            <View style={styles.menuRight}>
+              {deletedContactsCount > 0 ? (
+                <View style={styles.countBadge}>
+                  <Text style={styles.countBadgeText}>
+                    {deletedContactsCount > 99 ? '99+' : deletedContactsCount}
                   </Text>
                 </View>
-              </View>
+              ) : null}
               <MaterialIcons name="chevron-right" size={20} color={theme.colors.textOutline} />
-            </Pressable>
-          ) : null}
+            </View>
+          </Pressable>
 
           <View style={styles.logoutSection}>
             <Pressable
@@ -247,6 +228,28 @@ const styles = StyleSheet.create({
   menuSubtitle: {
     ...theme.typography.bodySm,
     color: theme.colors.textMuted,
+  },
+  menuRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  countBadge: {
+    minWidth: 22,
+    height: 22,
+    paddingHorizontal: 6,
+    borderRadius: theme.radii.full,
+    backgroundColor: theme.colors.actionBlueTint,
+    borderWidth: 1,
+    borderColor: theme.colors.noteBubbleBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  countBadgeText: {
+    ...theme.typography.labelSm,
+    color: theme.colors.actionBlue,
+    fontWeight: '700',
   },
   logoutSection: {
     paddingTop: theme.spacing.spaceLg,

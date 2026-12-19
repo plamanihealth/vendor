@@ -4,8 +4,8 @@ import { asyncHandler, sendSuccess } from '../common/middleware/asyncHandler';
 import { prisma } from '../lib/prisma';
 import { authRouter } from '../modules/auth/auth.routes';
 import { callLogRouter } from '../modules/callLogs/callLog.routes';
+import { contactRouter } from '../modules/contacts/contact.routes';
 import { noteRouter } from '../modules/notes/note.routes';
-import { vendorRouter } from '../modules/vendors/vendor.routes';
 
 export const healthCheckHandler = asyncHandler(
   async (_req: Request, res: Response): Promise<void> => {
@@ -30,6 +30,6 @@ export const apiRouter = Router();
 apiRouter.get('/health', healthCheckHandler);
 
 apiRouter.use('/auth', authRouter);
-apiRouter.use('/vendors', vendorRouter);
+apiRouter.use('/contacts', contactRouter);
 apiRouter.use('/call-logs', callLogRouter);
 apiRouter.use('/notes', noteRouter);

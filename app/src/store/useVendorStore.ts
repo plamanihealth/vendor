@@ -2,16 +2,16 @@ import { create } from 'zustand';
 
 import { calendarRepo, type FollowUpCalendarMapping } from '../db/calendarRepo';
 import { callLogRepo } from '../db/callLogRepo';
+import { contactRepo } from '../db/contactRepo';
 import { noteRepo } from '../db/noteRepo';
 import { getPendingOutboxCount } from '../db/outboxRepo';
-import { vendorRepo } from '../db/vendorRepo';
 import type {
   CallDirection,
   CallLogEntry,
   CallLogNote,
   FollowUpStatus,
 } from '../models/CallLog';
-import type { CreateVendorInput, UpdateVendorInput, Vendor } from '../models/Vendor';
+import type { CreateContactInput, MyContact, UpdateContactInput } from '../models/Vendor';
 import { CallerIdBridge } from '../native/CallerIdBridge';
 import { SyncManager } from '../sync/SyncManager';
 import { useAuthStore } from './useAuthStore';
@@ -46,7 +46,7 @@ async function cleanupCalendarMappings(
 async function syncNoteCalendarState(params: {
   noteId: string;
   userId: string;
-  vendorId: string;
+  contactId: string | null;
   prevFollowUpAt?: string | null;
   nextFollowUpAt?: string | null;
   syncToCalendar?: boolean;
@@ -112,7 +112,7 @@ async function syncNoteCalendarState(params: {
   await calendarRepo.upsertMapping({
     noteId: params.noteId,
     userId: params.userId,
-    vendorId: params.vendorId,
+    contactId: params.contactId,
     calendarId: res.calendarId,
     calendarEventId: res.eventId,
     syncedFollowUpAt: nextFollowUpAt as string,
@@ -121,55 +121,64 @@ async function syncNoteCalendarState(params: {
   return { ok: true, synced: true };
 }
 
-export type VendorFilter = 'All' | 'Missed';
+export type ContactFilter = 'All' | 'Missed';
 
-export interface RecordVendorCallInput {
-  vendorId: string;
+export interface RecordContactCallInput {
+  contactId: string;
   direction: CallDirection;
   durationSeconds?: number;
   calledAt?: string;
 }
 
-interface VendorState {
-  vendors: Vendor[];
-  callLogsByVendor: Record<string, CallLogEntry[]>;
-  notesByVendor: Record<string, CallLogNote[]>;
+interface ContactStoreState {
+  contacts: MyContact[];
+  deletedContacts: MyContact[];
+  callLogsByContact: Record<string, CallLogEntry[]>;
+  notesByContact: Record<string, CallLogNote[]>;
+  standaloneNotes: CallLogNote[];
   calendarSyncedNoteIds: string[];
   searchQuery: string;
-  activeFilter: VendorFilter;
+  activeFilter: ContactFilter;
   isHydrating: boolean;
   isSyncing: boolean;
   pendingSyncCount: number;
   setSearchQuery: (query: string) => void;
-  setActiveFilter: (filter: VendorFilter) => void;
+  setActiveFilter: (filter: ContactFilter) => void;
   setSyncStatus: (isSyncing: boolean, pendingCount?: number) => void;
   setPendingSyncCount: (count: number) => void;
   hydrateFromDatabase: () => Promise<void>;
   refreshFromBackend: () => Promise<boolean>;
   resetStore: () => void;
-  addVendor: (input: CreateVendorInput) => Promise<Vendor>;
-  updateVendor: (vendorId: string, input: UpdateVendorInput) => Promise<Vendor | undefined>;
-  deleteVendors: (vendorIds: string[]) => Promise<void>;
-  recordVendorCall: (input: RecordVendorCallInput) => Promise<void>;
+  addContact: (input: CreateContactInput) => Promise<MyContact>;
+  updateContact: (contactId: string, input: UpdateContactInput) => Promise<MyContact | undefined>;
+  deleteContacts: (contactIds: string[]) => Promise<void>;
+  recoverContacts: (contactIds: string[]) => Promise<void>;
+  permanentlyDeleteContacts: (contactIds: string[]) => Promise<void>;
+  recordContactCall: (input: RecordContactCallInput) => Promise<void>;
   clearAllCallLogs: () => Promise<void>;
-  clearVendorEmptyCallLogs: (vendorId: string) => Promise<number>;
-  clearVendorCallLogs: (vendorId: string) => Promise<number>;
-  deleteCallLog: (vendorId: string, logId: string) => Promise<void>;
+  clearContactEmptyCallLogs: (contactId: string) => Promise<number>;
+  clearContactCallLogs: (contactId: string) => Promise<number>;
+  deleteCallLog: (contactId: string, logId: string) => Promise<void>;
   addCallNote: (
-    vendorId: string,
+    contactId: string,
     logId: string | null,
     noteText: string,
     followUpAt?: string | null,
     syncToCalendar?: boolean
   ) => Promise<CalendarSyncOutcome>;
   addManualNoteEntry: (
-    vendorId: string,
+    contactId: string,
     noteText: string,
     followUpAt?: string | null,
     syncToCalendar?: boolean
   ) => Promise<CalendarSyncOutcome>;
+  addStandaloneFollowUp: (
+    noteText: string,
+    followUpAt: string,
+    syncToCalendar?: boolean
+  ) => Promise<CalendarSyncOutcome>;
   updateCallNote: (
-    vendorId: string,
+    contactId: string | null,
     logId: string | null,
     noteId: string,
     noteText: string,
@@ -177,8 +186,14 @@ interface VendorState {
     followUpStatus?: FollowUpStatus | null,
     syncToCalendar?: boolean
   ) => Promise<CalendarSyncOutcome>;
-  deleteCallNote: (vendorId: string, logId: string | null, noteId: string) => Promise<void>;
+  deleteCallNote: (
+    contactId: string | null,
+    logId: string | null,
+    noteId: string
+  ) => Promise<void>;
+  deleteNotes: (noteIds: string[]) => Promise<void>;
   markFollowUpDone: (noteId: string) => Promise<void>;
+  markFollowUpsDone: (noteIds: string[]) => Promise<void>;
   clearCompletedFollowUps: () => Promise<number>;
   toggleFollowUpCalendarSync: (noteId: string) => Promise<CalendarSyncOutcome>;
 }
@@ -187,10 +202,12 @@ function getCurrentUserId(): string {
   return useAuthStore.getState().user.id;
 }
 
-export const useVendorStore = create<VendorState>((set, get) => ({
-  vendors: [],
-  callLogsByVendor: {},
-  notesByVendor: {},
+export const useVendorStore = create<ContactStoreState>((set, get) => ({
+  contacts: [],
+  deletedContacts: [],
+  callLogsByContact: {},
+  notesByContact: {},
+  standaloneNotes: [],
   calendarSyncedNoteIds: [],
   searchQuery: '',
   activeFilter: 'All',
@@ -221,9 +238,11 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     const userId = getCurrentUserId();
     if (!userId) {
       set({
-        vendors: [],
-        callLogsByVendor: {},
-        notesByVendor: {},
+        contacts: [],
+        deletedContacts: [],
+        callLogsByContact: {},
+        notesByContact: {},
+        standaloneNotes: [],
         calendarSyncedNoteIds: [],
         pendingSyncCount: 0,
         isHydrating: false,
@@ -234,15 +253,17 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     set({ isHydrating: true });
     try {
       const [
-        vendors,
-        callLogsByVendor,
-        notesByVendor,
+        contacts,
+        deletedContacts,
+        callLogsByContact,
+        notesSnapshot,
         pendingSyncCount,
         calendarMappings,
       ] = await Promise.all([
-        vendorRepo.getActiveVendors(userId),
-        callLogRepo.getActiveCallLogsByVendorMap(userId),
-        noteRepo.getActiveNotesByVendorMap(userId),
+        contactRepo.getActiveContacts(userId),
+        contactRepo.getSoftDeletedContacts(userId),
+        callLogRepo.getActiveCallLogsByContactMap(userId),
+        noteRepo.getActiveNotesSnapshot(userId),
         getPendingOutboxCount(),
         calendarRepo.getAllMappings(userId),
       ]);
@@ -252,16 +273,23 @@ export const useVendorStore = create<VendorState>((set, get) => ({
         return;
       }
 
+      const { notesByContact, standaloneNotes } = notesSnapshot;
       const activeNotesById = new Map<string, CallLogNote>();
-      const activeVendorIds = new Set(vendors.map((v) => v.id));
-      for (const [vendorId, notes] of Object.entries(notesByVendor)) {
-        if (!activeVendorIds.has(vendorId)) {
+      const activeContactIds = new Set(contacts.map((c) => c.id));
+
+      for (const [contactId, notes] of Object.entries(notesByContact)) {
+        if (!activeContactIds.has(contactId)) {
           continue;
         }
         for (const note of notes) {
           if (note.deletedAt === null) {
             activeNotesById.set(note.id, note);
           }
+        }
+      }
+      for (const note of standaloneNotes) {
+        if (note.deletedAt === null) {
+          activeNotesById.set(note.id, note);
         }
       }
 
@@ -285,9 +313,11 @@ export const useVendorStore = create<VendorState>((set, get) => ({
       }
 
       set({
-        vendors,
-        callLogsByVendor,
-        notesByVendor,
+        contacts,
+        deletedContacts,
+        callLogsByContact,
+        notesByContact,
+        standaloneNotes,
         calendarSyncedNoteIds: activeSyncedIds,
         pendingSyncCount,
         isHydrating: false,
@@ -318,7 +348,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
               await calendarRepo.upsertMapping({
                 noteId: item.mapping.noteId,
                 userId,
-                vendorId: item.mapping.vendorId,
+                contactId: item.mapping.contactId,
                 calendarId: res.calendarId,
                 calendarEventId: res.eventId,
                 syncedFollowUpAt: item.nextFollowUpAt,
@@ -345,9 +375,11 @@ export const useVendorStore = create<VendorState>((set, get) => ({
 
   resetStore: () => {
     set({
-      vendors: [],
-      callLogsByVendor: {},
-      notesByVendor: {},
+      contacts: [],
+      deletedContacts: [],
+      callLogsByContact: {},
+      notesByContact: {},
+      standaloneNotes: [],
       calendarSyncedNoteIds: [],
       searchQuery: '',
       activeFilter: 'All',
@@ -357,44 +389,64 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     });
   },
 
-  addVendor: async (input) => {
-    const newVendor = await vendorRepo.createVendorLocally(
+  addContact: async (input) => {
+    const newContact = await contactRepo.createContactLocally(
       getCurrentUserId(),
       input,
-      get().vendors.length
+      get().contacts.length
     );
 
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
-    return newVendor;
+    return newContact;
   },
 
-  updateVendor: async (vendorId, input) => {
-    const updatedVendor = await vendorRepo.updateVendorLocally(vendorId, input);
-    if (!updatedVendor) {
+  updateContact: async (contactId, input) => {
+    const updatedContact = await contactRepo.updateContactLocally(contactId, input);
+    if (!updatedContact) {
       return undefined;
     }
 
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
-    return updatedVendor;
+    return updatedContact;
   },
 
-  deleteVendors: async (vendorIds) => {
-    if (vendorIds.length === 0) {
+  deleteContacts: async (contactIds) => {
+    if (contactIds.length === 0) {
       return;
     }
-    const mappings = await calendarRepo.getMappingsByVendorIds(vendorIds);
-    await vendorRepo.softDeleteVendorsLocally(vendorIds);
+    const mappings = await calendarRepo.getMappingsByContactIds(contactIds);
+    await contactRepo.softDeleteContactsLocally(contactIds);
     await cleanupCalendarMappings(mappings);
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
   },
 
-  recordVendorCall: async (input) => {
+  recoverContacts: async (contactIds) => {
+    if (contactIds.length === 0) {
+      return;
+    }
+    await contactRepo.recoverContactsLocally(contactIds);
+    await get().hydrateFromDatabase();
+    void SyncManager.syncNow();
+  },
+
+  permanentlyDeleteContacts: async (contactIds) => {
+    if (contactIds.length === 0) {
+      return;
+    }
+    const mappings = await calendarRepo.getMappingsByContactIds(contactIds);
+    await contactRepo.permanentlyDeleteContactsLocally(contactIds);
+    await cleanupCalendarMappings(mappings);
+    await get().hydrateFromDatabase();
+    void SyncManager.syncNow();
+  },
+
+  recordContactCall: async (input) => {
     await callLogRepo.createCallLogLocally({
       userId: getCurrentUserId(),
-      vendorId: input.vendorId,
+      contactId: input.contactId,
       direction: input.direction,
       durationSeconds: input.durationSeconds ?? 0,
       calledAt: input.calledAt ?? new Date().toISOString(),
@@ -409,30 +461,32 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     void SyncManager.syncNow();
   },
 
-  clearVendorEmptyCallLogs: async (vendorId) => {
-    const deletedCount = await callLogRepo.softDeleteEmptyVendorCallLogsLocally(vendorId);
+  clearContactEmptyCallLogs: async (contactId) => {
+    const deletedCount = await callLogRepo.softDeleteEmptyContactCallLogsLocally(
+      contactId
+    );
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
     return deletedCount;
   },
 
-  clearVendorCallLogs: async (vendorId) => {
-    const mappings = await calendarRepo.getMappingsByVendorIds([vendorId]);
-    const deletedCount = await callLogRepo.softDeleteVendorCallLogsLocally(vendorId);
+  clearContactCallLogs: async (contactId) => {
+    const mappings = await calendarRepo.getMappingsByContactIds([contactId]);
+    const deletedCount = await callLogRepo.softDeleteContactCallLogsLocally(contactId);
     await cleanupCalendarMappings(mappings);
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
     return deletedCount;
   },
 
-  deleteCallLog: async (_vendorId, logId) => {
+  deleteCallLog: async (_contactId, logId) => {
     await callLogRepo.softDeleteCallLogLocally(logId);
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
   },
 
   addCallNote: async (
-    vendorId,
+    contactId,
     logId,
     noteText,
     followUpAt = null,
@@ -446,7 +500,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     const userId = getCurrentUserId();
     const createdNote = await noteRepo.createNoteLocally({
       userId,
-      vendorId,
+      contactId,
       callLogId: logId,
       content: trimmed,
       followUpAt,
@@ -456,7 +510,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
       ? await syncNoteCalendarState({
           noteId: createdNote.id,
           userId,
-          vendorId,
+          contactId,
           nextFollowUpAt: followUpAt,
           syncToCalendar,
         })
@@ -468,7 +522,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
   },
 
   addManualNoteEntry: async (
-    vendorId,
+    contactId,
     noteText,
     followUpAt = null,
     syncToCalendar = false
@@ -482,7 +536,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     const now = new Date().toISOString();
     const manualEntry = await callLogRepo.createCallLogLocally({
       userId,
-      vendorId,
+      contactId,
       direction: 'manual',
       durationSeconds: 0,
       calledAt: now,
@@ -490,7 +544,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
 
     const createdNote = await noteRepo.createNoteLocally({
       userId,
-      vendorId,
+      contactId,
       callLogId: manualEntry?.id ?? null,
       content: trimmed,
       followUpAt,
@@ -500,7 +554,41 @@ export const useVendorStore = create<VendorState>((set, get) => ({
       ? await syncNoteCalendarState({
           noteId: createdNote.id,
           userId,
-          vendorId,
+          contactId,
+          nextFollowUpAt: followUpAt,
+          syncToCalendar,
+        })
+      : NOOP_CALENDAR_OUTCOME;
+
+    await get().hydrateFromDatabase();
+    void SyncManager.syncNow();
+    return calendarOutcome;
+  },
+
+  addStandaloneFollowUp: async (
+    noteText,
+    followUpAt,
+    syncToCalendar = false
+  ) => {
+    const trimmed = noteText.trim();
+    if (!trimmed || !followUpAt) {
+      return NOOP_CALENDAR_OUTCOME;
+    }
+
+    const userId = getCurrentUserId();
+    const createdNote = await noteRepo.createNoteLocally({
+      userId,
+      contactId: null,
+      callLogId: null,
+      content: trimmed,
+      followUpAt,
+    });
+
+    const calendarOutcome = createdNote
+      ? await syncNoteCalendarState({
+          noteId: createdNote.id,
+          userId,
+          contactId: null,
           nextFollowUpAt: followUpAt,
           syncToCalendar,
         })
@@ -512,7 +600,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
   },
 
   updateCallNote: async (
-    vendorId,
+    contactId,
     _logId,
     noteId,
     noteText,
@@ -525,10 +613,12 @@ export const useVendorStore = create<VendorState>((set, get) => ({
       return NOOP_CALENDAR_OUTCOME;
     }
 
-    const existingNote = (get().notesByVendor[vendorId] ?? []).find(
-      (n) => n.id === noteId
-    );
+    const existingPool = contactId
+      ? (get().notesByContact[contactId] ?? [])
+      : get().standaloneNotes;
+    const existingNote = existingPool.find((n) => n.id === noteId);
     const prevFollowUpAt = existingNote?.followUpAt ?? null;
+    const resolvedContactId = existingNote?.contactId ?? contactId ?? null;
 
     await noteRepo.updateNoteLocally(noteId, {
       content: trimmed,
@@ -541,7 +631,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     const calendarOutcome = await syncNoteCalendarState({
       noteId,
       userId: getCurrentUserId(),
-      vendorId,
+      contactId: resolvedContactId,
       prevFollowUpAt,
       nextFollowUpAt: resolvedFollowUpAt,
       syncToCalendar,
@@ -552,22 +642,38 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     return calendarOutcome;
   },
 
-  deleteCallNote: async (_vendorId, _logId, noteId) => {
-    const existingMapping = await calendarRepo.getMappingByNoteId(noteId);
-    await noteRepo.softDeleteNoteLocally(noteId);
-    if (existingMapping) {
-      await cleanupCalendarMappings([existingMapping]);
+  deleteCallNote: async (_contactId, _logId, noteId) => {
+    await get().deleteNotes([noteId]);
+  },
+
+  deleteNotes: async (noteIds) => {
+    if (noteIds.length === 0) {
+      return;
     }
+    const userId = getCurrentUserId();
+    const allMappings = await calendarRepo.getAllMappings(userId);
+    const idSet = new Set(noteIds);
+    const mappingsToDelete = allMappings.filter((m) => idSet.has(m.noteId));
+    await noteRepo.softDeleteNotesLocally(noteIds);
+    await cleanupCalendarMappings(mappingsToDelete);
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
   },
 
   markFollowUpDone: async (noteId) => {
-    const existingMapping = await calendarRepo.getMappingByNoteId(noteId);
-    await noteRepo.markFollowUpDoneLocally(noteId);
-    if (existingMapping) {
-      await cleanupCalendarMappings([existingMapping]);
+    await get().markFollowUpsDone([noteId]);
+  },
+
+  markFollowUpsDone: async (noteIds) => {
+    if (noteIds.length === 0) {
+      return;
     }
+    const userId = getCurrentUserId();
+    const allMappings = await calendarRepo.getAllMappings(userId);
+    const idSet = new Set(noteIds);
+    const mappingsToDelete = allMappings.filter((m) => idSet.has(m.noteId));
+    await noteRepo.markFollowUpsDoneLocally(noteIds);
+    await cleanupCalendarMappings(mappingsToDelete);
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
   },
@@ -591,14 +697,21 @@ export const useVendorStore = create<VendorState>((set, get) => ({
   toggleFollowUpCalendarSync: async (noteId) => {
     const userId = getCurrentUserId();
     let targetNote: CallLogNote | undefined;
-    let targetVendorId = '';
-    for (const [vId, notes] of Object.entries(get().notesByVendor)) {
-      targetNote = notes.find(
+    let targetContactId: string | null = null;
+
+    for (const [cId, notes] of Object.entries(get().notesByContact)) {
+      targetNote = notes.find((n) => n.id === noteId && n.deletedAt === null);
+      if (targetNote) {
+        targetContactId = targetNote.contactId ?? cId;
+        break;
+      }
+    }
+    if (!targetNote) {
+      targetNote = get().standaloneNotes.find(
         (n) => n.id === noteId && n.deletedAt === null
       );
       if (targetNote) {
-        targetVendorId = targetNote.vendorId ?? vId;
-        break;
+        targetContactId = null;
       }
     }
 
@@ -625,7 +738,7 @@ export const useVendorStore = create<VendorState>((set, get) => ({
     const outcome = await syncNoteCalendarState({
       noteId: targetNote.id,
       userId,
-      vendorId: targetVendorId,
+      contactId: targetContactId,
       nextFollowUpAt: targetNote.followUpAt,
       syncToCalendar: true,
     });

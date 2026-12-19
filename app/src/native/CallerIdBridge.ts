@@ -5,7 +5,7 @@ import {
   Platform,
 } from 'react-native';
 import type { CallDirection } from '../models/CallLog';
-import { vendorRepo, type CallerDirectoryEntry } from '../db/vendorRepo';
+import { contactRepo, type CallerDirectoryEntry } from '../db/contactRepo';
 
 let directoryEpoch = 0;
 let activeSyncDirectoryPromise: Promise<boolean> | null = null;
@@ -55,9 +55,9 @@ export interface CalendarEventSyncResult {
   message?: string;
 }
 
-export interface CompletedVendorCall {
+export interface CompletedContactCall {
   osCallKey: string;
-  vendorId: string;
+  contactId: string;
   phoneInt64: string;
   direction: CallDirection;
   durationSeconds: number;
@@ -119,20 +119,25 @@ const VALID_DIRECTIONS: ReadonlyArray<CallDirection> = [
   'manual',
 ];
 
-function parseCompletedCalls(rawJson: string): CompletedVendorCall[] {
+function parseCompletedCalls(rawJson: string): CompletedContactCall[] {
   try {
     const parsed: unknown = JSON.parse(rawJson);
     if (!Array.isArray(parsed)) {
       return [];
     }
-    const result: CompletedVendorCall[] = [];
+    const result: CompletedContactCall[] = [];
     for (const item of parsed) {
       if (!item || typeof item !== 'object') {
         continue;
       }
       const record = item as Record<string, unknown>;
       const osCallKey = typeof record.osCallKey === 'string' ? record.osCallKey : '';
-      const vendorId = typeof record.vendorId === 'string' ? record.vendorId : '';
+      const contactId =
+        typeof record.contactId === 'string'
+          ? record.contactId
+          : typeof record.vendorId === 'string'
+            ? record.vendorId
+            : '';
       const phoneInt64 =
         typeof record.phoneInt64 === 'string'
           ? record.phoneInt64
@@ -154,10 +159,10 @@ function parseCompletedCalls(rawJson: string): CompletedVendorCall[] {
           ? record.calledAt
           : new Date().toISOString();
 
-      if (osCallKey && vendorId) {
+      if (osCallKey && contactId) {
         result.push({
           osCallKey,
-          vendorId,
+          contactId,
           phoneInt64,
           direction,
           durationSeconds,
@@ -363,7 +368,7 @@ export const CallerIdBridge = {
         try {
           let payload = explicitEntries;
           if (!payload) {
-            payload = await vendorRepo.getCallerDirectoryEntries();
+            payload = await contactRepo.getCallerDirectoryEntries();
           }
           if (epoch !== directoryEpoch) {
             lastResult = false;
@@ -407,7 +412,7 @@ export const CallerIdBridge = {
     }
   },
 
-  async consumeCompletedCalls(): Promise<CompletedVendorCall[]> {
+  async consumeCompletedCalls(): Promise<CompletedContactCall[]> {
     const mod = getNativeModule();
     if (Platform.OS !== 'android' || !mod?.consumeCompletedCalls) {
       return [];

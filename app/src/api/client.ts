@@ -41,6 +41,19 @@ export class ApiError extends Error {
   }
 }
 
+export function isInvalidSessionApiError(error: unknown): boolean {
+  if (!(error instanceof ApiError)) {
+    return false;
+  }
+  if (error.status === 401) {
+    return true;
+  }
+  return (
+    error.status === 404 &&
+    error.message.toLowerCase().includes('user account not found')
+  );
+}
+
 export async function saveAuthToken(token: string): Promise<void> {
   await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token);
 }
@@ -82,7 +95,7 @@ export interface ApiOwnerPublicProfileDto {
   avatarUrl: string | null;
 }
 
-export interface ApiVendorDto {
+export interface ApiContactDto {
   id: string;
   userId: string;
   name: string;
@@ -99,10 +112,10 @@ export interface ApiVendorDto {
 
 import type { FollowUpStatus } from '../models/CallLog';
 
-export interface ApiVendorNoteDto {
+export interface ApiContactNoteDto {
   id: string;
   userId: string;
-  vendorId: string;
+  contactId: string | null;
   callLogId: string | null;
   content: string;
   notedAt: string;
@@ -116,7 +129,7 @@ export interface ApiVendorNoteDto {
 export interface ApiCallLogDto {
   id: string;
   userId: string;
-  vendorId: string;
+  contactId: string;
   osCallKey: string | null;
   direction: 'INCOMING' | 'OUTGOING' | 'MISSED' | 'MANUAL';
   durationSeconds: number;
@@ -124,7 +137,7 @@ export interface ApiCallLogDto {
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
-  notes?: ApiVendorNoteDto[];
+  notes?: ApiContactNoteDto[];
 }
 
 export interface SyncMutationRequest<TPayload> {
@@ -284,40 +297,41 @@ export async function patchMe(payload: {
   });
 }
 
-export async function pushVendorsSync(
+export async function pushContactsSync(
   mutations: Array<
     SyncMutationRequest<{
       name: string;
       companyName?: string | null;
       memoryTag?: string | null;
       phoneRaw: string;
+      deletedAt?: string | null;
     }>
   >
 ): Promise<SyncPushResponseDto> {
-  return apiRequest('/vendors/sync', {
+  return apiRequest('/contacts/sync', {
     method: 'POST',
     body: { mutations },
   });
 }
 
-export async function deleteVendorById(
-  vendorId: string
+export async function deleteContactById(
+  contactId: string
 ): Promise<{ id: string; deletedAt: string } | void> {
-  return apiRequest(`/vendors/${encodeURIComponent(vendorId)}`, {
+  return apiRequest(`/contacts/${encodeURIComponent(contactId)}`, {
     method: 'DELETE',
   });
 }
 
-export async function getActiveVendorsList(): Promise<{ vendors: ApiVendorDto[] }> {
-  return apiRequest('/vendors', { method: 'GET' });
+export async function getActiveContactsList(): Promise<{ contacts: ApiContactDto[] }> {
+  return apiRequest('/contacts', { method: 'GET' });
 }
 
-export async function pullVendorsSync(params: {
+export async function pullContactsSync(params: {
   since?: string;
   limit?: number;
   cursor?: string;
 }): Promise<{
-  vendors: ApiVendorDto[];
+  contacts: ApiContactDto[];
   nextCursor: string | null;
   hasMore: boolean;
   serverTimestamp: string;
@@ -327,13 +341,13 @@ export async function pullVendorsSync(params: {
   if (params.limit) search.set('limit', String(params.limit));
   if (params.cursor) search.set('cursor', params.cursor);
   const qs = search.toString();
-  return apiRequest(`/vendors/sync${qs ? `?${qs}` : ''}`, { method: 'GET' });
+  return apiRequest(`/contacts/sync${qs ? `?${qs}` : ''}`, { method: 'GET' });
 }
 
 export async function pushCallLogsSync(
   mutations: Array<
     SyncMutationRequest<{
-      vendorId: string;
+      contactId: string;
       osCallKey?: string | null;
       direction: 'INCOMING' | 'OUTGOING' | 'MISSED' | 'MANUAL';
       durationSeconds: number;
@@ -368,7 +382,7 @@ export async function pullCallLogsSync(params: {
 export async function pushNotesSync(
   mutations: Array<
     SyncMutationRequest<{
-      vendorId: string;
+      contactId?: string | null;
       callLogId?: string | null;
       content: string;
       notedAt: string;
@@ -388,7 +402,7 @@ export async function pullNotesSync(params: {
   limit?: number;
   cursor?: string;
 }): Promise<{
-  notes: ApiVendorNoteDto[];
+  notes: ApiContactNoteDto[];
   nextCursor: string | null;
   hasMore: boolean;
   serverTimestamp: string;

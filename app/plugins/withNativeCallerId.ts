@@ -312,6 +312,7 @@ object CallerIdOverlayManager {
                 val jsonArray = JSONArray(jsonStr)
                 for (i in 0 until jsonArray.length()) {
                     val obj = jsonArray.optJSONObject(i) ?: continue
+                    if (optCleanString(obj, "deletedAt").isNotEmpty()) continue
                     val entryInt64 = obj.optString("phoneInt64", "")
                     val entryLast10 = obj.optString("last10Digits", "").ifEmpty {
                         extractLast10Digits(entryInt64)
@@ -358,13 +359,13 @@ object CallerIdOverlayManager {
                 )
                 val cursor = db.rawQuery(
                     """
-                    SELECT v.id, v.name, v.company_name, v.location, v.memory_tag, v.last_note_snippet, v.phone_raw, v.phone_int64,
-                           v.owner_name, v.owner_company_name
-                    FROM vendors v
-                    WHERE v.deleted_at IS NULL
+                    SELECT c.id, c.name, c.company_name, c.location, c.memory_tag, c.last_note_snippet, c.phone_raw, c.phone_int64,
+                           c.owner_name, c.owner_company_name
+                    FROM my_contacts c
+                    WHERE c.deleted_at IS NULL
                       AND (
-                        CAST(v.phone_int64 AS TEXT) = ?
-                        OR (LENGTH(?) = 10 AND substr(CAST(v.phone_int64 AS TEXT), -10) = ?)
+                        CAST(c.phone_int64 AS TEXT) = ?
+                        OR (LENGTH(?) = 10 AND substr(CAST(c.phone_int64 AS TEXT), -10) = ?)
                       )
                     LIMIT 1
                     """.trimIndent(),
@@ -759,7 +760,7 @@ object CallerIdOverlayManager {
 
         val entry = JSONObject().apply {
             put("osCallKey", osCallKey)
-            put("vendorId", vendorId)
+            put("contactId", vendorId)
             put("phoneInt64", phoneInt64)
             put("direction", direction)
             put("durationSeconds", durationSeconds.coerceAtLeast(0))
@@ -990,7 +991,10 @@ object CallerIdOverlayManager {
             )
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                if (obj.optString("vendorId", "") == vendorId) {
+                val entryContactId = obj.optString("contactId", "").ifEmpty {
+                    obj.optString("vendorId", "")
+                }
+                if (entryContactId == vendorId) {
                     val key = obj.optString("osCallKey", "")
                     if (key.startsWith("os_cl_")) {
                         val parts = key.split("_")

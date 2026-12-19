@@ -1,7 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
 
-import { ApiError } from '../api/client';
+import { isInvalidSessionApiError } from '../api/client';
 import { clearAllDatabaseTables } from '../db/database';
 import { hasPendingOutboxForEntity } from '../db/outboxRepo';
 import { profileRepo } from '../db/profileRepo';
@@ -89,7 +89,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       return true;
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
+      if (isInvalidSessionApiError(error)) {
         await SyncManager.resetForLogout();
         await authRepository.signOut();
         await clearAllDatabaseTables();

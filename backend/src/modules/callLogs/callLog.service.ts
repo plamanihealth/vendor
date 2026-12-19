@@ -10,7 +10,7 @@ import {
   type SerializedCallLog,
   serializeCallLog,
 } from '../../utils/serializer.util';
-import { vendorRepository } from '../vendors/vendor.repository';
+import { contactRepository } from '../contacts/contact.repository';
 import { callLogRepository } from './callLog.repository';
 import type {
   CallLogDeltaPullQuery,
@@ -31,7 +31,7 @@ export interface CallLogPageResult {
 }
 
 export interface ClearCallLogsResult {
-  vendorId: string | null;
+  contactId: string | null;
   clearedCount: number;
   clearedBefore: string | null;
   serverTimestamp: string;
@@ -45,20 +45,20 @@ export class CallLogService {
     const appliedMutationIds: string[] = [];
 
     await prisma.$transaction(async (tx) => {
-      const upsertVendorIds = Array.from(
+      const upsertContactIds = Array.from(
         new Set(
           body.mutations
-            .filter((m) => m.op === 'UPSERT' && m.payload?.vendorId)
-            .map((m) => m.payload!.vendorId)
+            .filter((m) => m.op === 'UPSERT' && m.payload?.contactId)
+            .map((m) => m.payload!.contactId)
         )
       );
 
-      const ownedVendors = await vendorRepository.findOwnedByIds(
+      const ownedContacts = await contactRepository.findOwnedByIds(
         userId,
-        upsertVendorIds,
+        upsertContactIds,
         tx
       );
-      const ownedVendorIdSet = new Set(ownedVendors.map((v) => v.id));
+      const ownedContactIdSet = new Set(ownedContacts.map((c) => c.id));
 
       for (const mutation of body.mutations) {
         const clientUpdatedAt = new Date(mutation.clientUpdatedAt);
@@ -92,9 +92,9 @@ export class CallLogService {
           );
         }
 
-        if (!ownedVendorIdSet.has(mutation.payload.vendorId)) {
+        if (!ownedContactIdSet.has(mutation.payload.contactId)) {
           throw new NotFoundError(
-            `Vendor ${mutation.payload.vendorId} not found for user`
+            `Contact ${mutation.payload.contactId} not found for user`
           );
         }
 
@@ -105,7 +105,7 @@ export class CallLogService {
           await callLogRepository.updateCallLog(
             existing.id,
             {
-              vendorId: mutation.payload.vendorId,
+              contactId: mutation.payload.contactId,
               osCallKey: cleanedOsCallKey ?? existing.osCallKey,
               direction: mutation.payload.direction,
               durationSeconds: mutation.payload.durationSeconds,
@@ -120,7 +120,7 @@ export class CallLogService {
             {
               id: mutation.id,
               userId,
-              vendorId: mutation.payload.vendorId,
+              contactId: mutation.payload.contactId,
               osCallKey: cleanedOsCallKey,
               direction: mutation.payload.direction,
               durationSeconds: mutation.payload.durationSeconds,
@@ -179,7 +179,7 @@ export class CallLogService {
 
     const rows = await callLogRepository.findHistoryPage({
       userId,
-      vendorId: query.vendorId,
+      contactId: query.contactId,
       onlyMissed: query.direction === 'MISSED',
       cursor,
       limit: query.limit,
@@ -202,23 +202,23 @@ export class CallLogService {
 
   async clearCallLogs(
     userId: string,
-    vendorId?: string
+    contactId?: string
   ): Promise<ClearCallLogsResult> {
     const now = new Date();
 
-    if (vendorId) {
-      const ownedVendor = await vendorRepository.findById(vendorId);
-      if (ownedVendor && ownedVendor.userId !== userId) {
-        throw new ForbiddenError('Cannot clear call logs for another user vendor');
+    if (contactId) {
+      const ownedContact = await contactRepository.findById(contactId);
+      if (ownedContact && ownedContact.userId !== userId) {
+        throw new ForbiddenError('Cannot clear call logs for another user contact');
       }
 
-      const clearedCount = await callLogRepository.deleteForVendor(
+      const clearedCount = await callLogRepository.deleteForContact(
         userId,
-        vendorId
+        contactId
       );
 
       return {
-        vendorId,
+        contactId,
         clearedCount,
         clearedBefore: null,
         serverTimestamp: now.toISOString(),
@@ -228,7 +228,7 @@ export class CallLogService {
     const clearedCount = await callLogRepository.clearAllForUser(userId, now);
 
     return {
-      vendorId: null,
+      contactId: null,
       clearedCount,
       clearedBefore: now.toISOString(),
       serverTimestamp: now.toISOString(),

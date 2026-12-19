@@ -1,23 +1,23 @@
 import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState } from 'react-native';
+import { Alert, AppState, BackHandler } from 'react-native';
 
 import { getLatestOutboxError } from '../db/outboxRepo';
 import type { CallLogEntry, FollowUpItem } from '../models/CallLog';
-import type { CreateVendorInput, DateGroup, Vendor } from '../models/Vendor';
+import type { CreateContactInput, DateGroup, MyContact } from '../models/Vendor';
 import {
   CallerIdBridge,
   type CallerIdStatus,
   DEFAULT_CALLER_ID_STATUS,
 } from '../native/CallerIdBridge';
 import { useAuthStore } from '../store/useAuthStore';
-import { useVendorStore, type VendorFilter } from '../store/useVendorStore';
+import { type ContactFilter, useVendorStore } from '../store/useVendorStore';
 import { SyncManager } from '../sync/SyncManager';
 import {
   openDevicePermissionSettings,
   routeNextCallerIdPermission,
 } from '../utils/callerIdPermissions';
-import { mergeVendorWithOwnerProfile } from '../utils/contactMerge';
+import { mergeContactWithOwnerProfile } from '../utils/contactMerge';
 import {
   getActiveFollowUpSectionKey,
   getPastFollowUpSectionKey,
@@ -29,23 +29,34 @@ export type FollowUpSegment = 'active' | 'past';
 
 export type HomeListRow =
   | { type: 'header'; id: string; title: string }
-  | { type: 'recent'; id: string; vendor: Vendor; callLog: CallLogEntry }
-  | { type: 'contact'; id: string; vendor: Vendor }
+  | { type: 'recent'; id: string; contact: MyContact; callLog: CallLogEntry }
+  | { type: 'contact'; id: string; contact: MyContact }
   | { type: 'followUp'; id: string; followUp: FollowUpItem; sectionIso?: string };
+
+export interface FollowUpNoteDialogState {
+  visible: boolean;
+  mode: 'create' | 'edit';
+  noteId?: string;
+  contactId: string | null;
+  isStandalone: boolean;
+  initialText: string;
+  initialFollowUpAt: string | null;
+  initialSyncToCalendar: boolean;
+}
 
 const DATE_GROUP_ORDER: readonly DateGroup[] = ['TODAY', 'YESTERDAY', 'EARLIER'];
 const RECENTS_PAGE_SIZE = 50;
 
-function matchesSearchQuery(vendor: Vendor, normalizedQuery: string): boolean {
+function matchesSearchQuery(contact: MyContact, normalizedQuery: string): boolean {
   if (normalizedQuery.length === 0) {
     return true;
   }
   const haystack = [
-    vendor.name,
-    vendor.company,
-    vendor.memoryTag,
-    vendor.phone,
-    ...vendor.services,
+    contact.name,
+    contact.company,
+    contact.memoryTag,
+    contact.phone,
+    ...contact.services,
   ]
     .join(' ')
     .toLowerCase();
@@ -59,7 +70,7 @@ export interface HomeControllerResult {
   activeTab: HomeTab;
   followUpSegment: FollowUpSegment;
   searchQuery: string;
-  activeFilter: VendorFilter;
+  activeFilter: ContactFilter;
   missedCount: number;
   hasAnyCallLogs: boolean;
   recentsRows: HomeListRow[];
@@ -69,9 +80,13 @@ export interface HomeControllerResult {
   activeFollowUpCount: number;
   pastFollowUpCount: number;
   isSelectionMode: boolean;
-  selectedVendorIds: string[];
+  selectedContactIds: string[];
   allFilteredContactsSelected: boolean;
-  isAddVendorVisible: boolean;
+  isFollowUpSelectionMode: boolean;
+  selectedFollowUpIds: string[];
+  allVisibleFollowUpsSelected: boolean;
+  isAddContactVisible: boolean;
+  followUpDialogState: FollowUpNoteDialogState | null;
   isSyncing: boolean;
   pendingSyncCount: number;
   isRefreshing: boolean;
@@ -81,7 +96,7 @@ export interface HomeControllerResult {
   setFollowUpSegment: (segment: FollowUpSegment) => void;
   setSearchQuery: (query: string) => void;
   clearSearch: () => void;
-  setActiveFilter: (filter: VendorFilter) => void;
+  setActiveFilter: (filter: ContactFilter) => void;
   loadMoreRecents: () => void;
   handleRefresh: () => Promise<void>;
   handleAllowCallerId: () => Promise<void>;
@@ -90,22 +105,37 @@ export interface HomeControllerResult {
   handleToggleFollowUpCalendar: (item: FollowUpItem) => Promise<void>;
   handleClearPastFollowUps: () => void;
   handleCallFollowUp: (item: FollowUpItem) => Promise<void>;
-  enterSelectionMode: (vendorId: string) => void;
-  toggleVendorSelection: (vendorId: string) => void;
+  openAddStandaloneFollowUp: () => void;
+  openEditFollowUp: (item: FollowUpItem) => void;
+  closeFollowUpDialog: () => void;
+  handleSaveFollowUpNote: (
+    text: string,
+    followUpAt: string | null,
+    syncToCalendar: boolean
+  ) => Promise<void>;
+  enterSelectionMode: (contactId: string) => void;
+  toggleContactSelection: (contactId: string) => void;
   toggleSelectAllContacts: () => void;
   exitSelectionMode: () => void;
-  handleDeleteSelectedVendors: () => void;
-  openAddVendor: () => void;
-  closeAddVendor: () => void;
-  handleCallVendor: (vendor: Vendor) => Promise<void>;
-  handleAddVendor: (input: CreateVendorInput) => Promise<void>;
+  handleDeleteSelectedContacts: () => void;
+  enterFollowUpSelectionMode: (noteId: string) => void;
+  toggleFollowUpSelection: (noteId: string) => void;
+  toggleSelectAllFollowUps: () => void;
+  exitFollowUpSelectionMode: () => void;
+  handleBatchMarkFollowUpsDone: () => void;
+  handleBatchDeleteFollowUps: () => void;
+  openAddContact: () => void;
+  closeAddContact: () => void;
+  handleCallContact: (contact: MyContact) => Promise<void>;
+  handleAddContact: (input: CreateContactInput) => Promise<void>;
 }
 
 export function useHomeController(): HomeControllerResult {
   const user = useAuthStore((state) => state.user);
-  const vendors = useVendorStore((state) => state.vendors);
-  const callLogsByVendor = useVendorStore((state) => state.callLogsByVendor);
-  const notesByVendor = useVendorStore((state) => state.notesByVendor);
+  const contacts = useVendorStore((state) => state.contacts);
+  const callLogsByContact = useVendorStore((state) => state.callLogsByContact);
+  const notesByContact = useVendorStore((state) => state.notesByContact);
+  const standaloneNotes = useVendorStore((state) => state.standaloneNotes);
   const calendarSyncedNoteIds = useVendorStore(
     (state) => state.calendarSyncedNoteIds
   );
@@ -115,10 +145,16 @@ export function useHomeController(): HomeControllerResult {
   const pendingSyncCount = useVendorStore((state) => state.pendingSyncCount);
   const setSearchQuery = useVendorStore((state) => state.setSearchQuery);
   const setActiveFilter = useVendorStore((state) => state.setActiveFilter);
-  const addVendor = useVendorStore((state) => state.addVendor);
-  const deleteVendors = useVendorStore((state) => state.deleteVendors);
+  const addContact = useVendorStore((state) => state.addContact);
+  const deleteContacts = useVendorStore((state) => state.deleteContacts);
   const clearAllCallLogs = useVendorStore((state) => state.clearAllCallLogs);
+  const addStandaloneFollowUp = useVendorStore(
+    (state) => state.addStandaloneFollowUp
+  );
+  const updateCallNote = useVendorStore((state) => state.updateCallNote);
+  const deleteNotes = useVendorStore((state) => state.deleteNotes);
   const markFollowUpDone = useVendorStore((state) => state.markFollowUpDone);
+  const markFollowUpsDone = useVendorStore((state) => state.markFollowUpsDone);
   const clearCompletedFollowUps = useVendorStore(
     (state) => state.clearCompletedFollowUps
   );
@@ -128,11 +164,16 @@ export function useHomeController(): HomeControllerResult {
   const refreshFromBackend = useVendorStore((state) => state.refreshFromBackend);
 
   const [activeTab, setActiveTabState] = useState<HomeTab>('recents');
-  const [followUpSegment, setFollowUpSegment] = useState<FollowUpSegment>('active');
+  const [followUpSegment, setFollowUpSegmentState] =
+    useState<FollowUpSegment>('active');
   const [recentsPage, setRecentsPage] = useState(1);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
-  const [selectedVendorIds, setSelectedVendorIds] = useState<string[]>([]);
-  const [isAddVendorVisible, setIsAddVendorVisible] = useState(false);
+  const [selectedContactIds, setSelectedContactIds] = useState<string[]>([]);
+  const [isFollowUpSelectionMode, setIsFollowUpSelectionMode] = useState(false);
+  const [selectedFollowUpIds, setSelectedFollowUpIds] = useState<string[]>([]);
+  const [isAddContactVisible, setIsAddContactVisible] = useState(false);
+  const [followUpDialogState, setFollowUpDialogState] =
+    useState<FollowUpNoteDialogState | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [callerIdStatus, setCallerIdStatus] = useState<CallerIdStatus>(
     DEFAULT_CALLER_ID_STATUS
@@ -182,36 +223,36 @@ export function useHomeController(): HomeControllerResult {
     };
   }, []);
 
-  const mergedVendors = useMemo(
-    () => vendors.map((vendor) => mergeVendorWithOwnerProfile(vendor)),
-    [vendors]
+  const mergedContacts = useMemo(
+    () => contacts.map((contact) => mergeContactWithOwnerProfile(contact)),
+    [contacts]
   );
 
-  const vendorById = useMemo(() => {
-    const map = new Map<string, Vendor>();
-    for (const vendor of mergedVendors) {
-      map.set(vendor.id, vendor);
+  const contactById = useMemo(() => {
+    const map = new Map<string, MyContact>();
+    for (const contact of mergedContacts) {
+      map.set(contact.id, contact);
     }
     return map;
-  }, [mergedVendors]);
+  }, [mergedContacts]);
 
   const allCallRecords = useMemo(() => {
-    const items: Array<{ callLog: CallLogEntry; vendor: Vendor }> = [];
-    for (const [vendorId, logs] of Object.entries(callLogsByVendor)) {
-      const vendor = vendorById.get(vendorId);
-      if (!vendor) {
+    const items: Array<{ callLog: CallLogEntry; contact: MyContact }> = [];
+    for (const [contactId, logs] of Object.entries(callLogsByContact)) {
+      const contact = contactById.get(contactId);
+      if (!contact) {
         continue;
       }
       for (const callLog of logs) {
         if (callLog.direction === 'manual') {
           continue;
         }
-        items.push({ callLog, vendor });
+        items.push({ callLog, contact });
       }
     }
     items.sort((a, b) => b.callLog.timestampMs - a.callLog.timestampMs);
     return items;
-  }, [callLogsByVendor, vendorById]);
+  }, [callLogsByContact, contactById]);
 
   const hasAnyCallLogs = allCallRecords.length > 0;
 
@@ -222,12 +263,12 @@ export function useHomeController(): HomeControllerResult {
 
   const filteredRecents = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
-    return allCallRecords.filter(({ callLog, vendor }) => {
+    return allCallRecords.filter(({ callLog, contact }) => {
       const matchesFilter = activeFilter === 'All' || callLog.direction === 'missed';
       if (!matchesFilter) {
         return false;
       }
-      return matchesSearchQuery(vendor, normalizedQuery);
+      return matchesSearchQuery(contact, normalizedQuery);
     });
   }, [activeFilter, allCallRecords, searchQuery]);
 
@@ -237,7 +278,7 @@ export function useHomeController(): HomeControllerResult {
   );
 
   const recentsRows = useMemo<HomeListRow[]>(() => {
-    const grouped: Record<DateGroup, Array<{ callLog: CallLogEntry; vendor: Vendor }>> = {
+    const grouped: Record<DateGroup, Array<{ callLog: CallLogEntry; contact: MyContact }>> = {
       TODAY: [],
       YESTERDAY: [],
       EARLIER: [],
@@ -258,11 +299,11 @@ export function useHomeController(): HomeControllerResult {
         id: `recents-header-${group}`,
         title: group,
       });
-      for (const { callLog, vendor } of groupItems) {
+      for (const { callLog, contact } of groupItems) {
         flattened.push({
           type: 'recent',
           id: `recent-${callLog.id}`,
-          vendor,
+          contact,
           callLog,
         });
       }
@@ -279,18 +320,18 @@ export function useHomeController(): HomeControllerResult {
 
   const filteredSortedContacts = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
-    return mergedVendors
-      .filter((vendor) => matchesSearchQuery(vendor, normalizedQuery))
+    return mergedContacts
+      .filter((contact) => matchesSearchQuery(contact, normalizedQuery))
       .slice()
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [mergedVendors, searchQuery]);
+  }, [mergedContacts, searchQuery]);
 
   const contactsRows = useMemo<HomeListRow[]>(() => {
     const flattened: HomeListRow[] = [];
     let currentLetter = '';
 
-    for (const vendor of filteredSortedContacts) {
-      const firstChar = vendor.name.trim().charAt(0).toUpperCase();
+    for (const contact of filteredSortedContacts) {
+      const firstChar = contact.name.trim().charAt(0).toUpperCase();
       const letter = /[A-Z]/.test(firstChar) ? firstChar : '#';
 
       if (letter !== currentLetter) {
@@ -304,8 +345,8 @@ export function useHomeController(): HomeControllerResult {
 
       flattened.push({
         type: 'contact',
-        id: `contact-${vendor.id}`,
-        vendor,
+        id: `contact-${contact.id}`,
+        contact,
       });
     }
 
@@ -316,50 +357,61 @@ export function useHomeController(): HomeControllerResult {
     const active: FollowUpItem[] = [];
     const past: FollowUpItem[] = [];
 
-    for (const [vendorId, notes] of Object.entries(notesByVendor)) {
-      const vendor = vendorById.get(vendorId);
-      if (!vendor) {
+    const pushNoteItem = (
+      note: (typeof standaloneNotes)[number],
+      contact: MyContact | null
+    ): void => {
+      if (note.deletedAt) {
+        return;
+      }
+      if (!note.followUpAt || !note.followUpStatus) {
+        return;
+      }
+      if (note.followUpStatus !== 'PENDING' && note.followUpStatus !== 'DONE') {
+        return;
+      }
+
+      const followUpAtMs = new Date(note.followUpAt).getTime();
+      if (Number.isNaN(followUpAtMs)) {
+        return;
+      }
+
+      const item: FollowUpItem = {
+        noteId: note.id,
+        contactId: contact ? contact.id : null,
+        isStandalone: !contact,
+        contactName: contact?.name ?? '',
+        contactPhone: contact?.phone ?? '',
+        memoryTag: contact?.memoryTag,
+        company: contact?.company,
+        location: contact?.location,
+        text: note.text,
+        followUpAt: note.followUpAt,
+        followUpAtMs,
+        followUpStatus: note.followUpStatus,
+        notedAt: note.notedAt ?? '',
+        updatedAt: note.updatedAt ?? note.notedAt ?? '',
+      };
+
+      if (note.followUpStatus === 'PENDING') {
+        active.push(item);
+      } else {
+        past.push(item);
+      }
+    };
+
+    for (const [contactId, notes] of Object.entries(notesByContact)) {
+      const contact = contactById.get(contactId);
+      if (!contact) {
         continue;
       }
-
       for (const note of notes) {
-        if (note.deletedAt) {
-          continue;
-        }
-        if (!note.followUpAt || !note.followUpStatus) {
-          continue;
-        }
-        if (note.followUpStatus !== 'PENDING' && note.followUpStatus !== 'DONE') {
-          continue;
-        }
-
-        const followUpAtMs = new Date(note.followUpAt).getTime();
-        if (Number.isNaN(followUpAtMs)) {
-          continue;
-        }
-
-        const item: FollowUpItem = {
-          noteId: note.id,
-          vendorId,
-          contactName: vendor.name,
-          contactPhone: vendor.phone,
-          memoryTag: vendor.memoryTag,
-          company: vendor.company,
-          location: vendor.location,
-          text: note.text,
-          followUpAt: note.followUpAt,
-          followUpAtMs,
-          followUpStatus: note.followUpStatus,
-          notedAt: note.notedAt ?? '',
-          updatedAt: note.updatedAt ?? note.notedAt ?? '',
-        };
-
-        if (note.followUpStatus === 'PENDING') {
-          active.push(item);
-        } else {
-          past.push(item);
-        }
+        pushNoteItem(note, contact);
       }
+    }
+
+    for (const note of standaloneNotes) {
+      pushNoteItem(note, null);
     }
 
     // Active: soonest / overdue first
@@ -372,7 +424,7 @@ export function useHomeController(): HomeControllerResult {
     });
 
     return { activeFollowUps: active, pastFollowUps: past };
-  }, [notesByVendor, vendorById]);
+  }, [contactById, notesByContact, standaloneNotes]);
 
   const followUpRows = useMemo<HomeListRow[]>(() => {
     const flattened: HomeListRow[] = [];
@@ -425,8 +477,18 @@ export function useHomeController(): HomeControllerResult {
     setActiveTabState(tab);
     if (tab !== 'contacts') {
       setIsSelectionMode(false);
-      setSelectedVendorIds([]);
+      setSelectedContactIds([]);
     }
+    if (tab !== 'followUps') {
+      setIsFollowUpSelectionMode(false);
+      setSelectedFollowUpIds([]);
+    }
+  }, []);
+
+  const setFollowUpSegment = useCallback((segment: FollowUpSegment) => {
+    setFollowUpSegmentState(segment);
+    setIsFollowUpSelectionMode(false);
+    setSelectedFollowUpIds([]);
   }, []);
 
   const clearSearch = useCallback(() => {
@@ -469,7 +531,7 @@ export function useHomeController(): HomeControllerResult {
     }
     Alert.alert(
       'Clear Past Follow-Ups?',
-      'Completed follow-ups will be removed from this Past list, while the original notes remain saved in each contact’s timeline.',
+      'Completed follow-ups will be removed from this Past list, while contact-linked notes remain saved in their contact timeline.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -489,22 +551,110 @@ export function useHomeController(): HomeControllerResult {
 
   const handleCallFollowUp = useCallback(
     async (item: FollowUpItem) => {
+      if (item.isStandalone || !item.contactPhone) {
+        return;
+      }
       const result = await openPhoneCall(item.contactPhone, item.contactName);
       showToast(result.message);
     },
     [showToast]
   );
 
-  const enterSelectionMode = useCallback((vendorId: string) => {
-    setIsSelectionMode(true);
-    setSelectedVendorIds([vendorId]);
+  const openAddStandaloneFollowUp = useCallback(() => {
+    setFollowUpDialogState({
+      visible: true,
+      mode: 'create',
+      contactId: null,
+      isStandalone: true,
+      initialText: '',
+      initialFollowUpAt: null,
+      initialSyncToCalendar: false,
+    });
   }, []);
 
-  const toggleVendorSelection = useCallback((vendorId: string) => {
-    setSelectedVendorIds((prev) =>
-      prev.includes(vendorId)
-        ? prev.filter((id) => id !== vendorId)
-        : [...prev, vendorId]
+  const openEditFollowUp = useCallback(
+    (item: FollowUpItem) => {
+      setFollowUpDialogState({
+        visible: true,
+        mode: 'edit',
+        noteId: item.noteId,
+        contactId: item.contactId,
+        isStandalone: item.isStandalone || !item.contactId,
+        initialText: item.text,
+        initialFollowUpAt: item.followUpAt,
+        initialSyncToCalendar: calendarSyncedNoteIds.includes(item.noteId),
+      });
+    },
+    [calendarSyncedNoteIds]
+  );
+
+  const closeFollowUpDialog = useCallback(() => {
+    setFollowUpDialogState(null);
+  }, []);
+
+  const handleSaveFollowUpNote = useCallback(
+    async (
+      text: string,
+      followUpAt: string | null,
+      syncToCalendar: boolean
+    ) => {
+      if (!followUpDialogState || text.trim().length === 0) {
+        return;
+      }
+      const activeDialog = followUpDialogState;
+      setFollowUpDialogState(null);
+
+      try {
+        if (activeDialog.mode === 'create') {
+          if (!followUpAt) {
+            return;
+          }
+          const outcome = await addStandaloneFollowUp(
+            text,
+            followUpAt,
+            syncToCalendar
+          );
+          if (!outcome.ok && outcome.message) {
+            showToast(outcome.message);
+          } else {
+            showToast('Follow-up saved');
+          }
+          return;
+        }
+
+        if (activeDialog.noteId) {
+          const outcome = await updateCallNote(
+            activeDialog.contactId,
+            null,
+            activeDialog.noteId,
+            text,
+            followUpAt,
+            undefined,
+            syncToCalendar
+          );
+          if (!outcome.ok && outcome.message) {
+            showToast(outcome.message);
+          } else {
+            showToast(followUpAt ? 'Follow-up saved' : 'Follow-up removed from active list');
+          }
+        }
+      } catch {
+        showToast('Unable to save follow-up');
+      }
+    },
+    [addStandaloneFollowUp, followUpDialogState, showToast, updateCallNote]
+  );
+
+  const enterSelectionMode = useCallback((contactId: string) => {
+    setIsSelectionMode(true);
+    setSelectedContactIds([contactId]);
+  }, []);
+
+  const toggleContactSelection = useCallback((contactId: string) => {
+    setSelectedContactIds((prev) =>
+      prev.includes(contactId)
+        ? prev.filter((id) => id !== contactId)
+        : [...prev, contactId]
     );
   }, []);
 
@@ -512,59 +662,171 @@ export function useHomeController(): HomeControllerResult {
     if (filteredSortedContacts.length === 0) {
       return false;
     }
-    const selectedSet = new Set(selectedVendorIds);
-    return filteredSortedContacts.every((vendor) => selectedSet.has(vendor.id));
-  }, [filteredSortedContacts, selectedVendorIds]);
+    const selectedSet = new Set(selectedContactIds);
+    return filteredSortedContacts.every((contact) => selectedSet.has(contact.id));
+  }, [filteredSortedContacts, selectedContactIds]);
 
   const toggleSelectAllContacts = useCallback(() => {
     if (allFilteredContactsSelected) {
-      setSelectedVendorIds([]);
+      setSelectedContactIds([]);
       return;
     }
-    setSelectedVendorIds(filteredSortedContacts.map((vendor) => vendor.id));
+    setSelectedContactIds(filteredSortedContacts.map((contact) => contact.id));
   }, [allFilteredContactsSelected, filteredSortedContacts]);
 
   const exitSelectionMode = useCallback(() => {
     setIsSelectionMode(false);
-    setSelectedVendorIds([]);
+    setSelectedContactIds([]);
   }, []);
 
-  const handleDeleteSelectedVendors = useCallback(() => {
-    if (selectedVendorIds.length === 0) {
+  const handleDeleteSelectedContacts = useCallback(() => {
+    if (selectedContactIds.length === 0) {
       return;
     }
-    const count = selectedVendorIds.length;
-    const noun = count === 1 ? 'contact' : 'contacts';
+    const count = selectedContactIds.length;
+    const isSingle = count === 1;
     Alert.alert(
-      `Delete ${count} ${noun}?`,
-      `Are you sure you want to remove the selected ${noun} from your list?`,
+      isSingle ? 'Delete 1 contact?' : `Delete ${count} contacts?`,
+      isSingle
+        ? 'This contact will be deleted. You can restore it anytime from Profile > Recover.'
+        : 'These contacts will be deleted. You can restore them anytime from Profile > Recover.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Delete',
           style: 'destructive',
           onPress: () => {
-            void deleteVendors(selectedVendorIds);
+            void deleteContacts(selectedContactIds);
             setIsSelectionMode(false);
-            setSelectedVendorIds([]);
-            showToast(`Deleted ${count} ${noun}`);
+            setSelectedContactIds([]);
+            showToast(
+              isSingle ? 'Contact deleted' : `${count} contacts deleted`
+            );
           },
         },
       ]
     );
-  }, [deleteVendors, selectedVendorIds, showToast]);
+  }, [deleteContacts, selectedContactIds, showToast]);
 
-  const openAddVendor = useCallback(() => {
-    setIsAddVendorVisible(true);
+  const visibleFollowUpItems = useMemo(
+    () => (followUpSegment === 'active' ? activeFollowUps : pastFollowUps),
+    [activeFollowUps, followUpSegment, pastFollowUps]
+  );
+
+  const enterFollowUpSelectionMode = useCallback((noteId: string) => {
+    setIsFollowUpSelectionMode(true);
+    setSelectedFollowUpIds([noteId]);
   }, []);
 
-  const closeAddVendor = useCallback(() => {
-    setIsAddVendorVisible(false);
+  const toggleFollowUpSelection = useCallback((noteId: string) => {
+    setSelectedFollowUpIds((prev) =>
+      prev.includes(noteId)
+        ? prev.filter((id) => id !== noteId)
+        : [...prev, noteId]
+    );
   }, []);
 
-  const handleCallVendor = useCallback(
-    async (vendor: Vendor) => {
-      const result = await openPhoneCall(vendor.phone, vendor.name);
+  const allVisibleFollowUpsSelected = useMemo(() => {
+    if (visibleFollowUpItems.length === 0) {
+      return false;
+    }
+    const selectedSet = new Set(selectedFollowUpIds);
+    return visibleFollowUpItems.every((item) => selectedSet.has(item.noteId));
+  }, [selectedFollowUpIds, visibleFollowUpItems]);
+
+  const toggleSelectAllFollowUps = useCallback(() => {
+    if (allVisibleFollowUpsSelected) {
+      setSelectedFollowUpIds([]);
+      return;
+    }
+    setSelectedFollowUpIds(visibleFollowUpItems.map((item) => item.noteId));
+  }, [allVisibleFollowUpsSelected, visibleFollowUpItems]);
+
+  const exitFollowUpSelectionMode = useCallback(() => {
+    setIsFollowUpSelectionMode(false);
+    setSelectedFollowUpIds([]);
+  }, []);
+
+  const handleBatchMarkFollowUpsDone = useCallback(() => {
+    if (selectedFollowUpIds.length === 0) {
+      return;
+    }
+    const ids = [...selectedFollowUpIds];
+    const count = ids.length;
+    setIsFollowUpSelectionMode(false);
+    setSelectedFollowUpIds([]);
+    void markFollowUpsDone(ids).then(() => {
+      showToast(
+        count === 1 ? 'Follow-up marked done' : `Marked ${count} follow-ups done`
+      );
+    });
+  }, [markFollowUpsDone, selectedFollowUpIds, showToast]);
+
+  const handleBatchDeleteFollowUps = useCallback(() => {
+    if (selectedFollowUpIds.length === 0) {
+      return;
+    }
+    const ids = [...selectedFollowUpIds];
+    const count = ids.length;
+    const noun = count === 1 ? 'follow-up' : 'follow-ups';
+    const title =
+      followUpSegment === 'past'
+        ? `Delete ${count} past ${noun}?`
+        : `Delete ${count} ${noun}?`;
+
+    Alert.alert(
+      title,
+      'This will permanently remove the selected follow-ups and any synced calendar reminders.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            setIsFollowUpSelectionMode(false);
+            setSelectedFollowUpIds([]);
+            void deleteNotes(ids).then(() => {
+              showToast(`Deleted ${count} ${noun}`);
+            });
+          },
+        },
+      ]
+    );
+  }, [deleteNotes, followUpSegment, selectedFollowUpIds, showToast]);
+
+  useEffect(() => {
+    if (!isSelectionMode && !isFollowUpSelectionMode) {
+      return;
+    }
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (isFollowUpSelectionMode) {
+        setIsFollowUpSelectionMode(false);
+        setSelectedFollowUpIds([]);
+        return true;
+      }
+      if (isSelectionMode) {
+        setIsSelectionMode(false);
+        setSelectedContactIds([]);
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [isFollowUpSelectionMode, isSelectionMode]);
+
+  const openAddContact = useCallback(() => {
+    setIsAddContactVisible(true);
+  }, []);
+
+  const closeAddContact = useCallback(() => {
+    setIsAddContactVisible(false);
+  }, []);
+
+  const handleCallContact = useCallback(
+    async (contact: MyContact) => {
+      const result = await openPhoneCall(contact.phone, contact.name);
       showToast(result.message);
     },
     [showToast]
@@ -638,13 +900,13 @@ export function useHomeController(): HomeControllerResult {
     [showToast, toggleFollowUpCalendarSync]
   );
 
-  const handleAddVendor = useCallback(
-    async (input: CreateVendorInput) => {
-      const created = await addVendor(input);
-      setIsAddVendorVisible(false);
+  const handleAddContact = useCallback(
+    async (input: CreateContactInput) => {
+      const created = await addContact(input);
+      setIsAddContactVisible(false);
       showToast(`Added ${created.name}`);
     },
-    [addVendor, showToast]
+    [addContact, showToast]
   );
 
   return {
@@ -663,9 +925,13 @@ export function useHomeController(): HomeControllerResult {
     activeFollowUpCount: activeFollowUps.length,
     pastFollowUpCount: pastFollowUps.length,
     isSelectionMode,
-    selectedVendorIds,
+    selectedContactIds,
     allFilteredContactsSelected,
-    isAddVendorVisible,
+    isFollowUpSelectionMode,
+    selectedFollowUpIds,
+    allVisibleFollowUpsSelected,
+    isAddContactVisible,
+    followUpDialogState,
     isSyncing,
     pendingSyncCount,
     isRefreshing,
@@ -684,14 +950,24 @@ export function useHomeController(): HomeControllerResult {
     handleToggleFollowUpCalendar,
     handleClearPastFollowUps,
     handleCallFollowUp,
+    openAddStandaloneFollowUp,
+    openEditFollowUp,
+    closeFollowUpDialog,
+    handleSaveFollowUpNote,
     enterSelectionMode,
-    toggleVendorSelection,
+    toggleContactSelection,
     toggleSelectAllContacts,
     exitSelectionMode,
-    handleDeleteSelectedVendors,
-    openAddVendor,
-    closeAddVendor,
-    handleCallVendor,
-    handleAddVendor,
+    handleDeleteSelectedContacts,
+    enterFollowUpSelectionMode,
+    toggleFollowUpSelection,
+    toggleSelectAllFollowUps,
+    exitFollowUpSelectionMode,
+    handleBatchMarkFollowUpsDone,
+    handleBatchDeleteFollowUps,
+    openAddContact,
+    closeAddContact,
+    handleCallContact,
+    handleAddContact,
   };
 }

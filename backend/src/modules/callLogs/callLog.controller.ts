@@ -41,7 +41,7 @@ export const clearCallLogs = asyncHandler(
   async (req: Request, res: Response): Promise<void> => {
     const userId = requireUserId(req);
     const query = req.validated?.query as ClearCallLogsQuery;
-    const result = await callLogService.clearCallLogs(userId, query.vendorId);
+    const result = await callLogService.clearCallLogs(userId, query.contactId);
     sendSuccess(res, result);
   }
 );

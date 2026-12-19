@@ -1,3 +1,4 @@
+import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
 
 import { ApiError } from '../api/client';
@@ -8,6 +9,9 @@ import type { UpdateUserProfileInput, User } from '../models/User';
 import { CallerIdBridge } from '../native/CallerIdBridge';
 import { authRepository } from '../repositories/AuthRepository';
 import { SyncManager } from '../sync/SyncManager';
+import { isCallerIdSetupComplete } from '../utils/callerIdPermissions';
+
+const ONBOARDING_CONSENT_DONE_KEY = 'plamani_onboarding_consent_done';
 
 const EMPTY_USER: User = {
   id: '',
@@ -21,12 +25,14 @@ const EMPTY_USER: User = {
 
 interface AuthState {
   hasAcceptedConsent: boolean;
+  needsPostSignInConsent: boolean;
   isAuthenticated: boolean;
   isHydratingSession: boolean;
   isLoadingAuth: boolean;
   idToken: string | null;
   user: User;
   acceptConsent: () => void;
+  completePostSignInConsent: () => Promise<void>;
   hydrateSession: () => Promise<boolean>;
   refreshProfile: () => Promise<User | null>;
   setSyncedUser: (user: User) => void;
@@ -37,6 +43,7 @@ interface AuthState {
 
 export const useAuthStore = create<AuthState>((set, get) => ({
   hasAcceptedConsent: false,
+  needsPostSignInConsent: false,
   isAuthenticated: false,
   isHydratingSession: true,
   isLoadingAuth: false,
@@ -45,6 +52,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   acceptConsent: () => {
     set({ hasAcceptedConsent: true });
+  },
+
+  completePostSignInConsent: async () => {
+    try {
+      await SecureStore.setItemAsync(ONBOARDING_CONSENT_DONE_KEY, '1');
+    } catch {
+      // Non-fatal if SecureStore write fails; dismiss for current session anyway.
+    }
+    set({
+      hasAcceptedConsent: true,
+      needsPostSignInConsent: false,
+    });
   },
 
   hydrateSession: async () => {
@@ -64,6 +83,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         user: session.user,
         idToken: session.token,
         hasAcceptedConsent: true,
+        needsPostSignInConsent: false,
         isAuthenticated: true,
         isHydratingSession: false,
       });
@@ -120,10 +140,23 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return 'cancelled';
       }
 
+      let showConsentAfterSignIn = false;
+      try {
+        const [doneFlag, callerStatus] = await Promise.all([
+          SecureStore.getItemAsync(ONBOARDING_CONSENT_DONE_KEY),
+          CallerIdBridge.getStatus(),
+        ]);
+        showConsentAfterSignIn =
+          doneFlag !== '1' && !isCallerIdSetupComplete(callerStatus);
+      } catch {
+        showConsentAfterSignIn = true;
+      }
+
       set({
         user: outcome.user,
         idToken: outcome.token,
-        hasAcceptedConsent: true,
+        hasAcceptedConsent: !showConsentAfterSignIn,
+        needsPostSignInConsent: showConsentAfterSignIn,
         isAuthenticated: true,
         isLoadingAuth: false,
       });
@@ -141,6 +174,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     await CallerIdBridge.clearDirectory();
     set({
       isAuthenticated: false,
+      needsPostSignInConsent: false,
       idToken: null,
       user: EMPTY_USER,
     });

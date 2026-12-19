@@ -13,8 +13,15 @@ import {
 import { useAuthStore } from '../store/useAuthStore';
 import { useVendorStore, type VendorFilter } from '../store/useVendorStore';
 import { SyncManager } from '../sync/SyncManager';
-import { routeNextCallerIdPermission } from '../utils/callerIdPermissions';
+import {
+  openDevicePermissionSettings,
+  routeNextCallerIdPermission,
+} from '../utils/callerIdPermissions';
 import { mergeVendorWithOwnerProfile } from '../utils/contactMerge';
+import {
+  getActiveFollowUpSectionKey,
+  getPastFollowUpSectionKey,
+} from '../utils/formatters';
 import { openPhoneCall } from '../utils/linking';
 
 export type HomeTab = 'recents' | 'contacts' | 'followUps';
@@ -24,7 +31,7 @@ export type HomeListRow =
   | { type: 'header'; id: string; title: string }
   | { type: 'recent'; id: string; vendor: Vendor; callLog: CallLogEntry }
   | { type: 'contact'; id: string; vendor: Vendor }
-  | { type: 'followUp'; id: string; followUp: FollowUpItem };
+  | { type: 'followUp'; id: string; followUp: FollowUpItem; sectionIso?: string };
 
 const DATE_GROUP_ORDER: readonly DateGroup[] = ['TODAY', 'YESTERDAY', 'EARLIER'];
 const RECENTS_PAGE_SIZE = 50;
@@ -58,6 +65,7 @@ export interface HomeControllerResult {
   recentsRows: HomeListRow[];
   contactsRows: HomeListRow[];
   followUpRows: HomeListRow[];
+  calendarSyncedNoteIds: string[];
   activeFollowUpCount: number;
   pastFollowUpCount: number;
   isSelectionMode: boolean;
@@ -79,6 +87,7 @@ export interface HomeControllerResult {
   handleAllowCallerId: () => Promise<void>;
   handleClearAllCallLogs: () => void;
   handleMarkFollowUpDone: (noteId: string) => Promise<void>;
+  handleToggleFollowUpCalendar: (item: FollowUpItem) => Promise<void>;
   handleClearPastFollowUps: () => void;
   handleCallFollowUp: (item: FollowUpItem) => Promise<void>;
   enterSelectionMode: (vendorId: string) => void;
@@ -97,6 +106,9 @@ export function useHomeController(): HomeControllerResult {
   const vendors = useVendorStore((state) => state.vendors);
   const callLogsByVendor = useVendorStore((state) => state.callLogsByVendor);
   const notesByVendor = useVendorStore((state) => state.notesByVendor);
+  const calendarSyncedNoteIds = useVendorStore(
+    (state) => state.calendarSyncedNoteIds
+  );
   const searchQuery = useVendorStore((state) => state.searchQuery);
   const activeFilter = useVendorStore((state) => state.activeFilter);
   const isSyncing = useVendorStore((state) => state.isSyncing);
@@ -109,6 +121,9 @@ export function useHomeController(): HomeControllerResult {
   const markFollowUpDone = useVendorStore((state) => state.markFollowUpDone);
   const clearCompletedFollowUps = useVendorStore(
     (state) => state.clearCompletedFollowUps
+  );
+  const toggleFollowUpCalendarSync = useVendorStore(
+    (state) => state.toggleFollowUpCalendarSync
   );
   const refreshFromBackend = useVendorStore((state) => state.refreshFromBackend);
 
@@ -328,6 +343,9 @@ export function useHomeController(): HomeControllerResult {
           vendorId,
           contactName: vendor.name,
           contactPhone: vendor.phone,
+          memoryTag: vendor.memoryTag,
+          company: vendor.company,
+          location: vendor.location,
           text: note.text,
           followUpAt: note.followUpAt,
           followUpAtMs,
@@ -357,12 +375,50 @@ export function useHomeController(): HomeControllerResult {
   }, [notesByVendor, vendorById]);
 
   const followUpRows = useMemo<HomeListRow[]>(() => {
-    const source = followUpSegment === 'active' ? activeFollowUps : pastFollowUps;
-    return source.map((followUp) => ({
-      type: 'followUp',
-      id: `followup-${followUp.noteId}`,
-      followUp,
-    }));
+    const flattened: HomeListRow[] = [];
+    if (followUpSegment === 'active') {
+      const nowMs = Date.now();
+      let currentKey = '';
+      for (const followUp of activeFollowUps) {
+        const section = getActiveFollowUpSectionKey(followUp.followUpAt, nowMs);
+        if (section.key !== currentKey) {
+          currentKey = section.key;
+          flattened.push({
+            type: 'header',
+            id: `followup-active-header-${section.key}`,
+            title: section.title,
+          });
+        }
+        flattened.push({
+          type: 'followUp',
+          id: `followup-${followUp.noteId}`,
+          followUp,
+          sectionIso: followUp.followUpAt,
+        });
+      }
+      return flattened;
+    }
+
+    let currentKey = '';
+    for (const followUp of pastFollowUps) {
+      const sectionIso = followUp.updatedAt || followUp.followUpAt;
+      const section = getPastFollowUpSectionKey(sectionIso);
+      if (section.key !== currentKey) {
+        currentKey = section.key;
+        flattened.push({
+          type: 'header',
+          id: `followup-past-header-${section.key}`,
+          title: section.title,
+        });
+      }
+      flattened.push({
+        type: 'followUp',
+        id: `followup-${followUp.noteId}`,
+        followUp,
+        sectionIso,
+      });
+    }
+    return flattened;
   }, [activeFollowUps, followUpSegment, pastFollowUps]);
 
   const setActiveTab = useCallback((tab: HomeTab) => {
@@ -548,6 +604,40 @@ export function useHomeController(): HomeControllerResult {
     setCallerIdStatus(updatedStatus);
   }, [callerIdStatus]);
 
+  const handleToggleFollowUpCalendar = useCallback(
+    async (item: FollowUpItem) => {
+      const outcome = await toggleFollowUpCalendarSync(item.noteId);
+      if (outcome.ok) {
+        showToast(
+          outcome.synced
+            ? 'Added to phone calendar'
+            : 'Removed from phone calendar'
+        );
+        return;
+      }
+      if (outcome.permissionDenied && !outcome.canAskAgain) {
+        Alert.alert(
+          'Calendar Permission Needed',
+          'Allow Calendar access in Settings to add this follow-up to your phone calendar.',
+          [
+            { text: 'Not Now', style: 'cancel' },
+            {
+              text: 'Open Settings',
+              onPress: () => {
+                void openDevicePermissionSettings();
+              },
+            },
+          ]
+        );
+        return;
+      }
+      if (outcome.message) {
+        showToast(outcome.message);
+      }
+    },
+    [showToast, toggleFollowUpCalendarSync]
+  );
+
   const handleAddVendor = useCallback(
     async (input: CreateVendorInput) => {
       const created = await addVendor(input);
@@ -569,6 +659,7 @@ export function useHomeController(): HomeControllerResult {
     recentsRows,
     contactsRows,
     followUpRows,
+    calendarSyncedNoteIds,
     activeFollowUpCount: activeFollowUps.length,
     pastFollowUpCount: pastFollowUps.length,
     isSelectionMode,
@@ -590,6 +681,7 @@ export function useHomeController(): HomeControllerResult {
     handleAllowCallerId,
     handleClearAllCallLogs,
     handleMarkFollowUpDone,
+    handleToggleFollowUpCalendar,
     handleClearPastFollowUps,
     handleCallFollowUp,
     enterSelectionMode,

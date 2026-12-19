@@ -82,16 +82,18 @@ const DEFAULT_DEV_API_URL = 'http://10.0.2.2:4000';
 
 const configuredDevApiUrl = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/+$/, '');
 
+const resolvedDevApiUrl =
+  configuredDevApiUrl && configuredDevApiUrl.length > 0
+    ? configuredDevApiUrl
+    : DEFAULT_DEV_API_URL;
+
 const PROFILES: Record<AppProfile, ProfileSettings> = {
   dev: {
     name: 'Plamani (Dev)',
     androidPackage: 'com.plamani.app.dev',
     iosBundleIdentifier: 'com.plamani.app.dev',
-    apiUrl:
-      configuredDevApiUrl && configuredDevApiUrl.length > 0
-        ? configuredDevApiUrl
-        : DEFAULT_DEV_API_URL,
-    usesCleartextTraffic: true,
+    apiUrl: resolvedDevApiUrl,
+    usesCleartextTraffic: resolvedDevApiUrl.startsWith('http://'),
   },
   prod: {
     name: 'Plamani',
@@ -146,6 +148,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         'android.permission.READ_CALL_LOG',
         'android.permission.SYSTEM_ALERT_WINDOW',
         'android.permission.POST_NOTIFICATIONS',
+        'android.permission.READ_CALENDAR',
+        'android.permission.WRITE_CALENDAR',
       ],
       blockedPermissions: [
         'android.permission.READ_CONTACTS',

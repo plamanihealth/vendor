@@ -89,7 +89,7 @@ export function getCallerIdBannerCopy(status: CallerIdStatus): CallerIdBannerCop
         nextStep,
         title: 'Enable Caller ID',
         description:
-          'Allow Phone & Call Log access so Plamani detects incoming & outgoing calls and logs call history.',
+          'Allow Phone & Call Log access so Plamani matches calls against your saved business contacts and logs call history.',
         actionLabel: 'Allow Caller ID',
       };
     case 'role':
@@ -98,7 +98,7 @@ export function getCallerIdBannerCopy(status: CallerIdStatus): CallerIdBannerCop
         nextStep,
         title: 'Enable Caller ID',
         description:
-          'Set Plamani as your Caller ID & Spam app to identify saved contacts immediately.',
+          'Set Plamani as your Caller ID & Spam app to match saved business contacts immediately.',
         actionLabel: 'Allow Caller ID',
       };
     case 'overlay':
@@ -107,7 +107,7 @@ export function getCallerIdBannerCopy(status: CallerIdStatus): CallerIdBannerCop
         nextStep,
         title: 'Enable Caller ID',
         description:
-          'Allow "Display over other apps" so contact details and call notes pop up during rings.',
+          'Allow "Display over other apps" so saved contact memory tags and notes pop up during rings.',
         actionLabel: 'Allow Caller ID',
       };
   }
@@ -183,11 +183,21 @@ export async function runOnboardingPermissionChain(): Promise<OnboardingPermissi
       granted: false,
       canAskAgain: runtimeResult.canAskAgain,
       errorMessage:
-        'Phone and Call Log permissions are required to identify incoming/outgoing calls and log call history for your saved contacts.',
+        'Phone and Call Log permissions are required to match saved business contacts during calls and log call history.',
     };
   }
 
   if (Platform.OS === 'android') {
+    if (Number(Platform.Version) >= 33) {
+      try {
+        await PermissionsAndroid.request(
+          'android.permission.POST_NOTIFICATIONS'
+        );
+      } catch {
+        // Optional backup notification permission should never block onboarding.
+      }
+    }
+
     let status = await CallerIdBridge.getStatus();
 
     if (status.isCallScreeningRoleSupported && !status.hasCallScreeningRole) {

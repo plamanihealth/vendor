@@ -300,7 +300,7 @@ export const noteRepo = {
     });
   },
 
-  async clearCompletedFollowUpsLocally(userId?: string): Promise<number> {
+  async clearCompletedFollowUpsLocally(userId?: string): Promise<string[]> {
     const db = await getDatabase();
     let scopedUserId = userId;
     if (scopedUserId === undefined) {
@@ -310,11 +310,11 @@ export const noteRepo = {
       scopedUserId = profileRow?.id ?? '';
     }
     if (!scopedUserId) {
-      return 0;
+      return [];
     }
 
     const now = new Date().toISOString();
-    let clearedCount = 0;
+    let clearedIds: string[] = [];
 
     await runWriteTransaction(async (txn) => {
       const doneRows = await txn.getAllAsync<{
@@ -337,7 +337,7 @@ export const noteRepo = {
         return;
       }
 
-      clearedCount = doneRows.length;
+      clearedIds = doneRows.map((row) => row.id);
 
       await txn.runAsync(
         `UPDATE vendor_notes
@@ -373,7 +373,7 @@ export const noteRepo = {
       }
     });
 
-    return clearedCount;
+    return clearedIds;
   },
 
   async softDeleteNoteLocally(noteId: string): Promise<void> {

@@ -120,6 +120,19 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       key TEXT PRIMARY KEY NOT NULL,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS follow_up_calendar_events (
+      note_id TEXT PRIMARY KEY NOT NULL,
+      user_id TEXT NOT NULL,
+      vendor_id TEXT NOT NULL,
+      calendar_id TEXT NOT NULL,
+      calendar_event_id TEXT NOT NULL,
+      synced_follow_up_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_followup_calendar_vendor
+      ON follow_up_calendar_events(vendor_id);
   `);
 
   // Additive schema migration for existing installs
@@ -228,6 +241,7 @@ export async function clearAllDatabaseTables(): Promise<void> {
     await db.execAsync(`
       DELETE FROM sync_outbox;
       DELETE FROM sync_meta;
+      DELETE FROM follow_up_calendar_events;
       DELETE FROM vendor_notes;
       DELETE FROM call_logs;
       DELETE FROM vendors;

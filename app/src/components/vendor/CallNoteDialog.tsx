@@ -5,15 +5,18 @@ import DateTimePicker, {
 import React, { useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Platform,
   Pressable,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 
+import { CallerIdBridge } from '../../native/CallerIdBridge';
 import { theme } from '../../theme/theme';
 import { formatFollowUpDateTime } from '../../utils/formatters';
 import { AppButton } from '../ui/AppButton';
@@ -23,8 +26,9 @@ export interface CallNoteDialogProps {
   mode: 'create' | 'edit';
   initialText: string;
   initialFollowUpAt?: string | null;
+  initialSyncToCalendar?: boolean;
   onClose: () => void;
-  onSave: (text: string, followUpAt: string | null) => void;
+  onSave: (text: string, followUpAt: string | null, syncToCalendar: boolean) => void;
 }
 
 function getDefaultPickerDate(initialIso: string | null): Date {
@@ -46,11 +50,20 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
     mode,
     initialText,
     initialFollowUpAt = null,
+    initialSyncToCalendar = false,
     onClose,
     onSave,
   }) => {
     const [text, setText] = useState(initialText);
     const [followUpAt, setFollowUpAt] = useState<string | null>(initialFollowUpAt);
+    const [syncToCalendar, setSyncToCalendar] = useState(
+      Boolean(initialSyncToCalendar && initialFollowUpAt)
+    );
+    const [calendarHint, setCalendarHint] = useState<{
+      message: string;
+      showOpenSettings: boolean;
+    } | null>(null);
+    const [isCheckingCalendarPerm, setIsCheckingCalendarPerm] = useState(false);
     const [androidPickerStep, setAndroidPickerStep] = useState<'none' | 'date' | 'time'>('none');
     const [iosPickerVisible, setIosPickerVisible] = useState(false);
     const [pendingPickerDate, setPendingPickerDate] = useState<Date>(() =>
@@ -62,12 +75,15 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
       if (visible) {
         setText(initialText);
         setFollowUpAt(initialFollowUpAt ?? null);
+        setSyncToCalendar(Boolean(initialSyncToCalendar && initialFollowUpAt));
+        setCalendarHint(null);
+        setIsCheckingCalendarPerm(false);
         setAndroidPickerStep('none');
         setIosPickerVisible(false);
         setPendingPickerDate(getDefaultPickerDate(initialFollowUpAt ?? null));
         setErrorText(null);
       }
-    }, [initialFollowUpAt, initialText, visible]);
+    }, [initialFollowUpAt, initialSyncToCalendar, initialText, visible]);
 
     const handleOpenDirectPicker = (): void => {
       const seed = getDefaultPickerDate(followUpAt);
@@ -100,6 +116,7 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
       setAndroidPickerStep('none');
       const finalDate = new Date(pendingPickerDate);
       finalDate.setHours(selectedTime.getHours(), selectedTime.getMinutes(), 0, 0);
+      setPendingPickerDate(finalDate);
       setFollowUpAt(finalDate.toISOString());
     };
 
@@ -121,13 +138,57 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
       setIosPickerVisible(false);
     };
 
+    const handleToggleCalendarSync = async (nextValue: boolean): Promise<void> => {
+      if (!nextValue) {
+        setSyncToCalendar(false);
+        setCalendarHint(null);
+        return;
+      }
+      if (isCheckingCalendarPerm) {
+        return;
+      }
+      setIsCheckingCalendarPerm(true);
+      setCalendarHint(null);
+      try {
+        let granted = await CallerIdBridge.checkCalendarPermission();
+        let canAskAgain = true;
+        if (!granted) {
+          const req = await CallerIdBridge.requestCalendarPermissions();
+          granted = req.granted;
+          canAskAgain = req.canAskAgain;
+        }
+        if (granted) {
+          setSyncToCalendar(true);
+          setCalendarHint(null);
+        } else {
+          setSyncToCalendar(false);
+          setCalendarHint({
+            message: canAskAgain
+              ? 'Calendar permission is required to add follow-ups to your phone calendar.'
+              : 'Calendar permission is disabled. Open Settings to allow Calendar access.',
+            showOpenSettings: !canAskAgain,
+          });
+        }
+      } finally {
+        setIsCheckingCalendarPerm(false);
+      }
+    };
+
+    const handleOpenSettings = async (): Promise<void> => {
+      const opened = await CallerIdBridge.openAppSettings();
+      if (!opened) {
+        await Linking.openSettings();
+      }
+    };
+
     const handleSubmit = (): void => {
       const trimmed = text.trim();
       if (trimmed.length === 0) {
         setErrorText('Please enter a note before saving.');
         return;
       }
-      onSave(trimmed, followUpAt);
+
+      onSave(trimmed, followUpAt, Boolean(followUpAt && syncToCalendar));
     };
 
     return (
@@ -200,6 +261,8 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
                       hitSlop={8}
                       onPress={() => {
                         setFollowUpAt(null);
+                        setSyncToCalendar(false);
+                        setCalendarHint(null);
                         setIosPickerVisible(false);
                       }}
                     >
@@ -228,6 +291,68 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
                   </Pressable>
                 )}
               </View>
+
+              {followUpAt && Platform.OS === 'android' ? (
+                <View style={styles.calendarToggleBox}>
+                  <Pressable
+                    accessibilityRole="switch"
+                    accessibilityState={{ checked: syncToCalendar }}
+                    onPress={() => {
+                      void handleToggleCalendarSync(!syncToCalendar);
+                    }}
+                    style={styles.calendarToggleRow}
+                  >
+                    <MaterialIcons
+                      name="event-available"
+                      size={18}
+                      color={
+                        syncToCalendar
+                          ? theme.colors.actionBlue
+                          : theme.colors.textSecondary
+                      }
+                    />
+                    <View style={styles.calendarToggleTextCol}>
+                      <Text style={styles.calendarToggleTitle}>
+                        Sync to phone calendar
+                      </Text>
+                      <Text style={styles.calendarToggleSubtitle}>
+                        Adds a private 15-min reminder on this device
+                      </Text>
+                    </View>
+                    <Switch
+                      value={syncToCalendar}
+                      disabled={isCheckingCalendarPerm}
+                      onValueChange={(val) => {
+                        void handleToggleCalendarSync(val);
+                      }}
+                      trackColor={{
+                        false: theme.colors.borderVariant,
+                        true: theme.colors.actionBlue,
+                      }}
+                      thumbColor={theme.colors.surfaceCard}
+                    />
+                  </Pressable>
+                  {calendarHint ? (
+                    <View style={styles.calendarHintRow}>
+                      <Text style={styles.calendarHintText}>
+                        {calendarHint.message}
+                      </Text>
+                      {calendarHint.showOpenSettings ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            void handleOpenSettings();
+                          }}
+                        >
+                          <Text style={styles.calendarSettingsLink}>
+                            Open Settings
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
 
               {Platform.OS === 'ios' && iosPickerVisible ? (
                 <View style={styles.iosPickerWrap}>
@@ -400,6 +525,47 @@ const styles = StyleSheet.create({
   },
   iosPickerWrap: {
     marginTop: 4,
+  },
+  calendarToggleBox: {
+    backgroundColor: theme.colors.surfaceSubtle,
+    borderRadius: theme.radii.md,
+    borderWidth: 1,
+    borderColor: theme.colors.borderVariant50,
+    paddingHorizontal: theme.spacing.spaceMd,
+    paddingVertical: theme.spacing.spaceSm,
+    gap: 6,
+  },
+  calendarToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.spaceSm,
+  },
+  calendarToggleTextCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 1,
+  },
+  calendarToggleTitle: {
+    ...theme.typography.labelMd,
+    fontWeight: '600',
+    color: theme.colors.textPrimary,
+  },
+  calendarToggleSubtitle: {
+    ...theme.typography.labelSm,
+    color: theme.colors.textMuted,
+  },
+  calendarHintRow: {
+    gap: 4,
+    paddingTop: 2,
+  },
+  calendarHintText: {
+    ...theme.typography.labelSm,
+    color: theme.colors.dangerCritical,
+  },
+  calendarSettingsLink: {
+    ...theme.typography.labelSm,
+    fontWeight: '700',
+    color: theme.colors.actionBlue,
   },
   actions: {
     flexDirection: 'row',

@@ -42,6 +42,9 @@ export interface FollowUpItem {
   vendorId: string;
   contactName: string;
   contactPhone: string;
+  memoryTag?: string;
+  company?: string;
+  location?: string;
   text: string;
   followUpAt: string;
   followUpAtMs: number;

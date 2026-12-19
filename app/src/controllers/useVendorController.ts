@@ -33,6 +33,7 @@ export interface NoteDialogState {
   noteId?: string;
   initialText: string;
   initialFollowUpAt?: string | null;
+  initialSyncToCalendar?: boolean;
 }
 
 export interface NoteOptionsTarget {
@@ -82,7 +83,11 @@ export interface VendorControllerResult {
   handleChooseEditNote: () => void;
   handleChooseDeleteNote: () => void;
   closeNoteDialog: () => void;
-  handleSaveNote: (text: string, followUpAt: string | null) => void;
+  handleSaveNote: (
+    text: string,
+    followUpAt: string | null,
+    syncToCalendar: boolean
+  ) => Promise<void>;
   openClearHistoryDialog: () => void;
   closeClearHistoryDialog: () => void;
   handleClearCallLogsOnly: () => Promise<void>;
@@ -95,6 +100,9 @@ export interface VendorControllerResult {
 export function useVendorController(vendorId: string): VendorControllerResult {
   const vendors = useVendorStore((state) => state.vendors);
   const callLogsMap = useVendorStore((state) => state.callLogsByVendor);
+  const calendarSyncedNoteIds = useVendorStore(
+    (state) => state.calendarSyncedNoteIds
+  );
   const updateVendor = useVendorStore((state) => state.updateVendor);
   const deleteVendors = useVendorStore((state) => state.deleteVendors);
   const clearVendorEmptyCallLogs = useVendorStore(
@@ -240,6 +248,7 @@ export function useVendorController(vendorId: string): VendorControllerResult {
       logId,
       initialText: '',
       initialFollowUpAt: null,
+      initialSyncToCalendar: false,
     });
   }, []);
 
@@ -293,8 +302,9 @@ export function useVendorController(vendorId: string): VendorControllerResult {
       noteId: note.id,
       initialText: note.text,
       initialFollowUpAt: note.followUpAt ?? null,
+      initialSyncToCalendar: calendarSyncedNoteIds.includes(note.id),
     });
-  }, [noteOptionsTarget]);
+  }, [calendarSyncedNoteIds, noteOptionsTarget]);
 
   const handleChooseDeleteNote = useCallback(() => {
     if (!noteOptionsTarget) {
@@ -311,27 +321,60 @@ export function useVendorController(vendorId: string): VendorControllerResult {
   }, []);
 
   const handleSaveNote = useCallback(
-    (text: string, followUpAt: string | null) => {
+    async (
+      text: string,
+      followUpAt: string | null,
+      syncToCalendar: boolean
+    ) => {
       if (!noteDialogState || text.trim().length === 0) {
         return;
       }
-      if (noteDialogState.mode === 'edit' && noteDialogState.noteId) {
-        void updateCallNote(
-          vendorId,
-          noteDialogState.logId,
-          noteDialogState.noteId,
-          text,
-          followUpAt
-        );
-        showToast('Note updated');
-      } else if (noteDialogState.logId) {
-        void addCallNote(vendorId, noteDialogState.logId, text, followUpAt);
-        showToast(followUpAt ? 'Follow-up scheduled' : 'Note added');
-      } else {
-        void addManualNoteEntry(vendorId, text, followUpAt);
-        showToast(followUpAt ? 'Follow-up scheduled' : 'Note added');
-      }
+      const activeDialog = noteDialogState;
       setNoteDialogState(null);
+
+      try {
+        let calendarOutcome;
+        if (activeDialog.mode === 'edit' && activeDialog.noteId) {
+          calendarOutcome = await updateCallNote(
+            vendorId,
+            activeDialog.logId,
+            activeDialog.noteId,
+            text,
+            followUpAt,
+            undefined,
+            syncToCalendar
+          );
+          if (!calendarOutcome.ok && calendarOutcome.message) {
+            showToast(calendarOutcome.message);
+          } else {
+            showToast(followUpAt ? 'Follow-up saved' : 'Note saved');
+          }
+        } else {
+          if (activeDialog.logId) {
+            calendarOutcome = await addCallNote(
+              vendorId,
+              activeDialog.logId,
+              text,
+              followUpAt,
+              syncToCalendar
+            );
+          } else {
+            calendarOutcome = await addManualNoteEntry(
+              vendorId,
+              text,
+              followUpAt,
+              syncToCalendar
+            );
+          }
+          if (!calendarOutcome.ok && calendarOutcome.message) {
+            showToast(calendarOutcome.message);
+          } else {
+            showToast(followUpAt ? 'Follow-up saved' : 'Note saved');
+          }
+        }
+      } catch {
+        showToast('Unable to save note');
+      }
     },
     [
       addCallNote,

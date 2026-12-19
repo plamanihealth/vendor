@@ -1,18 +1,14 @@
 import { MaterialIcons } from '@expo/vector-icons';
-import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import React, { useCallback } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ScreenWrapper } from '../components/layout/ScreenWrapper';
 import { AppButton } from '../components/ui/AppButton';
-import { InfoBanner } from '../components/ui/InfoBanner';
 import { PlamaniLogo } from '../components/ui/PlamaniLogo';
 import { useConsentController } from '../controllers/useOnboardingFlow';
-import type { AuthStackParamList } from '../navigation/types';
+import { useAuthStore } from '../store/useAuthStore';
 import { theme } from '../theme/theme';
-
-type Props = NativeStackScreenProps<AuthStackParamList, 'ConsentPermission'>;
 
 interface PermissionItem {
   id: string;
@@ -27,34 +23,46 @@ const PERMISSION_ITEMS: readonly PermissionItem[] = [
     icon: 'call',
     title: 'Phone & Call Logs',
     description:
-      'Detects calls and logs call history for your saved Plamani contacts.',
+      'Android labels Phone state access as "make and manage phone calls"—used only to detect calls (Plamani only places calls when you tap Call) and log history for saved contacts.',
   },
   {
     id: 'caller-id-role',
     icon: 'verified-user',
     title: 'Caller ID & Spam App',
     description:
-      'Identifies your saved callers instantly, even when the app is closed.',
+      'Matches calls against your saved Plamani business contacts even when the app is closed—not for spam blocking or unknown callers.',
   },
   {
     id: 'overlay-popup',
     icon: 'layers',
-    title: 'Display Over Other Apps',
+    title: 'Display Over Other Apps (Optional)',
     description:
-      'Shows a floating caller card with tags and your latest note during calls.',
+      'Optional floating caller card showing memory tags and your latest note during calls with saved contacts.',
+  },
+  {
+    id: 'backup-notifications',
+    icon: 'notifications-none',
+    title: 'Notifications (Optional)',
+    description:
+      'Used only for backup Caller ID notifications during calls when the floating card is turned off.',
   },
 ];
 
-export const ConsentPermissionScreen: React.FC<Props> = ({ navigation }) => {
+export const ConsentPermissionScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
+  const completePostSignInConsent = useAuthStore(
+    (state) => state.completePostSignInConsent
+  );
+
   const handleProceed = useCallback(() => {
-    navigation.replace('WelcomeAuth');
-  }, [navigation]);
+    void completePostSignInConsent();
+  }, [completePostSignInConsent]);
 
   const {
     isRequesting,
     permissionError,
     handleAgreeAndContinue,
+    handleSkipForNow,
     handleOpenSettings,
     handleOpenPrivacyInfo,
   } = useConsentController(handleProceed);
@@ -70,11 +78,10 @@ export const ConsentPermissionScreen: React.FC<Props> = ({ navigation }) => {
       >
         <View style={styles.topSection}>
           <View style={styles.heroHeader}>
-            <PlamaniLogo size={80} style={styles.logo} />
-            <Text style={styles.headline}>Smart Caller ID &amp; Call Logs</Text>
+            <PlamaniLogo size={72} style={styles.logo} />
+            <Text style={styles.headline}>Caller ID &amp; Call Log Access</Text>
             <Text style={styles.intro}>
-              Grant these permissions to identify your business callers and log
-              call history:
+              Choose how Plamani identifies your saved business contacts during calls:
             </Text>
           </View>
 
@@ -84,7 +91,7 @@ export const ConsentPermissionScreen: React.FC<Props> = ({ navigation }) => {
                 <View style={styles.iconCircle}>
                   <MaterialIcons
                     name={item.icon}
-                    size={24}
+                    size={22}
                     color={theme.colors.actionBlue}
                   />
                 </View>
@@ -111,18 +118,24 @@ export const ConsentPermissionScreen: React.FC<Props> = ({ navigation }) => {
             </View>
           ) : null}
 
-          <InfoBanner
-            iconName="lock"
-            message="Private by design—only the contacts you save in Plamani are matched."
-            style={styles.encryptionBanner}
-          />
+          <View style={styles.privacyNoteBanner}>
+            <MaterialIcons
+              name="lock"
+              size={16}
+              color={theme.colors.actionBlue}
+              style={styles.privacyNoteIcon}
+            />
+            <Text style={styles.privacyNoteText}>
+              Calls are matched only against contacts you save in Plamani. Only call logs and notes for saved contacts are stored and synced to your private account.
+            </Text>
+          </View>
         </View>
 
         <View style={styles.bottomSection}>
           <AppButton
             label={permissionError ? 'Grant Permissions' : 'Agree & Continue'}
             variant="primary"
-            height={56}
+            height={54}
             loading={isRequesting}
             onPress={() => void handleAgreeAndContinue()}
             rightIcon={
@@ -134,11 +147,19 @@ export const ConsentPermissionScreen: React.FC<Props> = ({ navigation }) => {
             }
           />
 
+          <AppButton
+            label="Skip for now"
+            variant="ghost"
+            height={44}
+            disabled={isRequesting}
+            onPress={handleSkipForNow}
+          />
+
           {permissionError && !permissionError.canAskAgain ? (
             <AppButton
               label="Open Settings"
               variant="outline"
-              height={48}
+              height={46}
               onPress={() => void handleOpenSettings()}
               leftIcon={
                 <MaterialIcons
@@ -152,11 +173,11 @@ export const ConsentPermissionScreen: React.FC<Props> = ({ navigation }) => {
 
           <View style={styles.footerLinks}>
             <Pressable onPress={() => handleOpenPrivacyInfo('privacy')}>
-              <Text style={styles.linkText}>Read our Privacy Policy</Text>
+              <Text style={styles.linkText}>Privacy Policy &amp; Data Handling</Text>
             </Pressable>
             <Text style={styles.dot}>•</Text>
-            <Pressable onPress={() => handleOpenPrivacyInfo('data')}>
-              <Text style={styles.linkText}>How we handle data</Text>
+            <Pressable onPress={() => handleOpenPrivacyInfo('terms')}>
+              <Text style={styles.linkText}>Terms of Service</Text>
             </Pressable>
           </View>
         </View>
@@ -178,11 +199,11 @@ const styles = StyleSheet.create({
   },
   heroHeader: {
     alignItems: 'center',
-    paddingTop: theme.spacing.spaceMd,
-    paddingBottom: theme.spacing.spaceLg,
+    paddingTop: theme.spacing.spaceSm,
+    paddingBottom: theme.spacing.spaceMd,
   },
   logo: {
-    marginBottom: theme.spacing.spaceLg,
+    marginBottom: theme.spacing.spaceMd,
   },
   headline: {
     ...theme.typography.headlineLg,
@@ -192,26 +213,26 @@ const styles = StyleSheet.create({
   },
   intro: {
     ...theme.typography.bodyMd,
-    fontSize: 15,
-    lineHeight: 24,
+    fontSize: 14,
+    lineHeight: 20,
     color: theme.colors.textBody,
     textAlign: 'center',
     maxWidth: 330,
   },
   cardList: {
-    gap: theme.spacing.spaceMd,
+    gap: theme.spacing.gutterSm,
   },
   permissionCard: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: theme.spacing.spaceMd,
-    padding: theme.spacing.spaceMd,
+    gap: theme.spacing.gutterSm,
+    padding: 14,
     borderRadius: theme.radii.lg,
     backgroundColor: theme.colors.surface,
   },
   iconCircle: {
-    width: 48,
-    height: 48,
+    width: 42,
+    height: 42,
     borderRadius: theme.radii.full,
     backgroundColor: theme.colors.actionBlueTint,
     alignItems: 'center',
@@ -221,16 +242,17 @@ const styles = StyleSheet.create({
   cardBody: {
     flex: 1,
     minWidth: 0,
-    paddingTop: 2,
-    gap: 4,
+    paddingTop: 1,
+    gap: 2,
   },
   cardTitle: {
-    ...theme.typography.bodyLg,
-    fontWeight: '600',
+    ...theme.typography.bodyMd,
+    fontWeight: '700',
     color: theme.colors.textSubheading,
   },
   cardDescription: {
-    ...theme.typography.bodyMd,
+    ...theme.typography.bodySm,
+    lineHeight: 18,
     color: theme.colors.textMuted,
   },
   warningBanner: {
@@ -261,15 +283,33 @@ const styles = StyleSheet.create({
     color: theme.colors.textBody,
     lineHeight: 18,
   },
-  encryptionBanner: {
+  privacyNoteBanner: {
     marginTop: theme.spacing.spaceMd,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: theme.spacing.spaceSm,
+    paddingHorizontal: theme.spacing.gutterSm,
+    paddingVertical: 10,
+    borderRadius: theme.radii.md,
+    backgroundColor: theme.colors.neutralCanvas,
+  },
+  privacyNoteIcon: {
+    marginTop: 2,
+    flexShrink: 0,
+  },
+  privacyNoteText: {
+    flex: 1,
+    ...theme.typography.labelSm,
+    lineHeight: 17,
+    color: theme.colors.textBody,
   },
   bottomSection: {
-    marginTop: theme.spacing.spaceLg,
-    gap: theme.spacing.gutterSm,
+    marginTop: theme.spacing.spaceMd,
+    gap: theme.spacing.spaceSm,
   },
   footerLinks: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'center',
     gap: theme.spacing.spaceSm,
@@ -277,7 +317,8 @@ const styles = StyleSheet.create({
   },
   linkText: {
     ...theme.typography.labelMd,
-    color: theme.colors.textOutline,
+    color: theme.colors.textSecondary,
+    textDecorationLine: 'underline',
   },
   dot: {
     ...theme.typography.labelSm,

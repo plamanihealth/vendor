@@ -7,6 +7,7 @@ import React, { useEffect } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { PlamaniLogo } from '../components/ui/PlamaniLogo';
+import { ConsentPermissionScreen } from '../screens/ConsentPermissionScreen';
 import { useAuthStore } from '../store/useAuthStore';
 import { useVendorStore } from '../store/useVendorStore';
 import { SyncManager } from '../sync/SyncManager';
@@ -18,6 +19,7 @@ import type { MainStackParamList } from './types';
 const mainLinking: LinkingOptions<MainStackParamList> = {
   prefixes: ['plamani://'],
   config: {
+    initialRouteName: 'HomeDashboard',
     screens: {
       HomeDashboard: '',
       VendorDetails: 'vendor/:vendorId',
@@ -41,6 +43,9 @@ const navigationTheme = {
 
 export const RootNavigator: React.FC = () => {
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
+  const needsPostSignInConsent = useAuthStore(
+    (state) => state.needsPostSignInConsent
+  );
   const isHydratingSession = useAuthStore((state) => state.isHydratingSession);
   const hydrateSession = useAuthStore((state) => state.hydrateSession);
   const setSyncedUser = useAuthStore((state) => state.setSyncedUser);
@@ -56,6 +61,9 @@ export const RootNavigator: React.FC = () => {
   }, [hydrateSession]);
 
   useEffect(() => {
+    if (isHydratingSession) {
+      return;
+    }
     if (!isAuthenticated) {
       SyncManager.stopListeners();
       resetVendorStore();
@@ -94,6 +102,7 @@ export const RootNavigator: React.FC = () => {
   }, [
     hydrateFromDatabase,
     isAuthenticated,
+    isHydratingSession,
     logout,
     resetVendorStore,
     setPendingSyncCount,
@@ -119,7 +128,15 @@ export const RootNavigator: React.FC = () => {
       theme={navigationTheme}
       linking={isAuthenticated ? mainLinking : undefined}
     >
-      {isAuthenticated ? <MainStack /> : <AuthStack />}
+      {isAuthenticated ? (
+        needsPostSignInConsent ? (
+          <ConsentPermissionScreen />
+        ) : (
+          <MainStack />
+        )
+      ) : (
+        <AuthStack />
+      )}
     </NavigationContainer>
   );
 };

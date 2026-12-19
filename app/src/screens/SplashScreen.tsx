@@ -22,7 +22,7 @@ export const SplashScreen: React.FC<Props> = ({ navigation }) => {
   }, [fadeAnim]);
 
   const handleFinish = useCallback(() => {
-    navigation.replace('ConsentPermission');
+    navigation.replace('WelcomeAuth');
   }, [navigation]);
 
   useSplashTimer(handleFinish, 1800);

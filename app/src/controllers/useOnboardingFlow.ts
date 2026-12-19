@@ -1,5 +1,5 @@
 import { isErrorWithCode, statusCodes } from '@react-native-google-signin/google-signin';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 
 import { EXTERNAL_LINKS } from '../config/site';
@@ -12,12 +12,15 @@ import {
 import { openExternalUrl } from '../utils/linking';
 
 export function useSplashTimer(onFinish: () => void, delayMs: number = 1800): void {
+  const onFinishRef = useRef(onFinish);
+  onFinishRef.current = onFinish;
+
   useEffect(() => {
     const timer = setTimeout(() => {
-      onFinish();
+      onFinishRef.current();
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [onFinish, delayMs]);
+  }, [delayMs]);
 }
 
 export interface PermissionErrorState {
@@ -29,8 +32,9 @@ export interface ConsentControllerResult {
   isRequesting: boolean;
   permissionError: PermissionErrorState | null;
   handleAgreeAndContinue: () => Promise<void>;
+  handleSkipForNow: () => void;
   handleOpenSettings: () => Promise<void>;
-  handleOpenPrivacyInfo: (topic: 'privacy' | 'data') => void;
+  handleOpenPrivacyInfo: (topic: 'privacy' | 'terms') => void;
 }
 
 export function useConsentController(onProceed: () => void): ConsentControllerResult {
@@ -53,7 +57,7 @@ export function useConsentController(onProceed: () => void): ConsentControllerRe
         setPermissionError({
           message:
             outcome.errorMessage ??
-            'Phone & Call Log permissions are required to identify incoming calls and log call history.',
+            'Phone & Call Log permissions are required to recognize saved business contacts during calls and log call history.',
           canAskAgain: outcome.canAskAgain,
         });
         return;
@@ -64,12 +68,20 @@ export function useConsentController(onProceed: () => void): ConsentControllerRe
     } catch {
       setPermissionError({
         message:
-          'Unable to verify Phone & Call Log permissions. Please grant permissions to continue.',
+          'Unable to verify Phone & Call Log permissions. Please grant permissions to continue or skip for now.',
         canAskAgain: true,
       });
     } finally {
       setIsRequesting(false);
     }
+  }, [acceptConsent, isRequesting, onProceed]);
+
+  const handleSkipForNow = useCallback(() => {
+    if (isRequesting) {
+      return;
+    }
+    acceptConsent();
+    onProceed();
   }, [acceptConsent, isRequesting, onProceed]);
 
   const handleOpenSettings = useCallback(async () => {
@@ -83,21 +95,23 @@ export function useConsentController(onProceed: () => void): ConsentControllerRe
     }
   }, []);
 
-  const handleOpenPrivacyInfo = useCallback((topic: 'privacy' | 'data') => {
-    void openExternalUrl(EXTERNAL_LINKS.privacy).then((opened) => {
+  const handleOpenPrivacyInfo = useCallback((topic: 'privacy' | 'terms') => {
+    const targetUrl =
+      topic === 'terms' ? EXTERNAL_LINKS.terms : EXTERNAL_LINKS.privacy;
+    void openExternalUrl(targetUrl).then((opened) => {
       if (opened) {
         return;
       }
-      if (topic === 'privacy') {
+      if (topic === 'terms') {
         Alert.alert(
-          'Plamani Privacy Policy',
-          'Your saved business contacts, notes, and follow-ups stay private to your account and are protected with 256-bit encryption.'
+          'Terms of Service',
+          'Plamani Business Contacts terms apply to authorized accounts.'
         );
         return;
       }
       Alert.alert(
-        'How Plamani Handles Data',
-        'Phone and Call Log permissions are used solely to show Caller ID popups and log calls matching contacts you save inside Plamani. We never access your phone address book.'
+        'Privacy Policy & Data Handling',
+        'Phone and Call Log permissions are used solely to show Caller ID for saved Plamani contacts and log calls matching those contacts. Your data is encrypted in transit (HTTPS) and never sold or shared.'
       );
     });
   }, []);
@@ -106,6 +120,7 @@ export function useConsentController(onProceed: () => void): ConsentControllerRe
     isRequesting,
     permissionError,
     handleAgreeAndContinue,
+    handleSkipForNow,
     handleOpenSettings,
     handleOpenPrivacyInfo,
   };
@@ -186,7 +201,7 @@ export function useWelcomeAuthController(): WelcomeAuthControllerResult {
       }
       Alert.alert(
         'Privacy Policy',
-        'Plamani uses 256-bit AES encryption. Your contact list is never sold or shared.'
+        'Your Plamani business contact list is encrypted in transit (HTTPS) and never sold or shared.'
       );
     });
   }, []);

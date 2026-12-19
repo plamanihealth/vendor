@@ -359,6 +359,7 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
         mode={noteDialogState?.mode ?? 'create'}
         initialText={noteDialogState?.initialText ?? ''}
         initialFollowUpAt={noteDialogState?.initialFollowUpAt ?? null}
+        initialSyncToCalendar={noteDialogState?.initialSyncToCalendar ?? false}
         onClose={closeNoteDialog}
         onSave={handleSaveNote}
       />

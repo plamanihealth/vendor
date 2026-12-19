@@ -6,10 +6,11 @@ import { theme } from '../../theme/theme';
 export interface DateSectionHeaderProps {
   title: string;
   variant?: 'list' | 'pill';
+  compact?: boolean;
 }
 
 export const DateSectionHeader: React.FC<DateSectionHeaderProps> = React.memo(
-  ({ title, variant = 'list' }) => {
+  ({ title, variant = 'list', compact = false }) => {
     if (variant === 'pill') {
       return (
         <View style={styles.pillWrapper}>
@@ -21,7 +22,7 @@ export const DateSectionHeader: React.FC<DateSectionHeaderProps> = React.memo(
     }
 
     return (
-      <View style={styles.listHeader}>
+      <View style={[styles.listHeader, compact && styles.listHeaderCompact]}>
         <Text style={styles.listHeaderText}>{title}</Text>
       </View>
     );
@@ -35,6 +36,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: theme.spacing.spaceSm,
     paddingTop: theme.spacing.gutterSm,
     paddingBottom: theme.spacing.spaceXs,
+  },
+  listHeaderCompact: {
+    paddingHorizontal: 4,
+    paddingTop: theme.spacing.spaceSm,
+    paddingBottom: 6,
   },
   listHeaderText: {
     ...theme.typography.labelMd,

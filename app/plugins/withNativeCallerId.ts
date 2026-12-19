@@ -116,6 +116,18 @@ const OVERLAY_BADGE_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
 </shape>
 `;
 
+const CALLER_ID_NOTIFICATION_ICON_XML = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M20.01,15.38c-1.23,0 -2.42,-0.2 -3.53,-0.56c-0.35,-0.12 -0.74,-0.03 -1.01,0.24l-1.57,1.97c-2.83,-1.35 -5.48,-3.9 -6.89,-6.83l1.95,-1.66c0.27,-0.28 0.35,-0.67 0.24,-1.02c-0.37,-1.11 -0.56,-2.3 -0.56,-3.53c0,-0.54 -0.45,-0.99 -0.99,-0.99H4.19C3.65,3 3,3.24 3,3.99C3,13.28 10.73,21 20.01,21c0.71,0 0.99,-0.63 0.99,-1.18v-3.45c0,-0.54 -0.45,-0.99 -0.99,-0.99z" />
+</vector>
+`;
+
 function buildCallerIdOverlayManagerKt(packageName: string): string {
   return `package ${packageName}.callerid
 
@@ -619,6 +631,7 @@ object CallerIdOverlayManager {
         } else {
             Intent(appContext, MainActivity::class.java)
         }.apply {
+            setPackage(appContext.packageName)
             flags =
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -659,7 +672,9 @@ object CallerIdOverlayManager {
             bodyLines.add("Note: ${'$'}cleanNote")
         }
 
-        val smallIconRes = appContext.applicationInfo.icon.takeIf { it != 0 }
+        val smallIconRes = appContext.resources
+            .getIdentifier("ic_caller_id_notification", "drawable", appContext.packageName)
+            .takeIf { it != 0 }
             ?: android.R.drawable.sym_call_incoming
 
         val notification = NotificationCompat.Builder(appContext, CALLER_NOTIFICATION_CHANNEL_ID)
@@ -1246,14 +1261,16 @@ object CallerIdOverlayManager {
             if (vendor.id.isNotBlank()) {
                 setOnClickListener {
                     dismissOverlayInternal(appContext)
-                    val launchIntent = Intent(context, MainActivity::class.java).apply {
+                    val launchIntent = Intent(appContext, MainActivity::class.java).apply {
+                        action = Intent.ACTION_VIEW
+                        setPackage(appContext.packageName)
                         flags =
                             Intent.FLAG_ACTIVITY_NEW_TASK or
                                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                                 Intent.FLAG_ACTIVITY_CLEAR_TOP
                         data = Uri.parse("plamani://vendor/${'$'}{vendor.id}")
                     }
-                    context.startActivity(launchIntent)
+                    appContext.startActivity(launchIntent)
                 }
             }
         }
@@ -1695,6 +1712,7 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
         private const val REQ_OVERLAY_PERMISSION = 4102
         private const val REQ_PHONE_PERMISSIONS = 4104
         private const val REQ_RUNTIME_PERMISSIONS = 4105
+        private const val REQ_CALENDAR_PERMISSIONS = 4107
     }
 
     private var rolePromise: Promise? = null
@@ -2021,6 +2039,359 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
         CallerIdOverlayManager.notePendingOutgoingDial(trimmed)
         val started = launchDialIntent(Intent.ACTION_DIAL, trimmed)
         promise.resolve(started)
+    }
+
+    @ReactMethod
+    fun checkCalendarPermission(promise: Promise) {
+        promise.resolve(FollowUpCalendarManager.hasCalendarPermission(reactApplicationContext))
+    }
+
+    @ReactMethod
+    fun requestCalendarPermissions(promise: Promise) {
+        val calendarPermissions = arrayOf(
+            Manifest.permission.READ_CALENDAR,
+            Manifest.permission.WRITE_CALENDAR
+        )
+        if (calendarPermissions.all { hasPermission(it) }) {
+            val result = Arguments.createMap().apply {
+                putBoolean("granted", true)
+                putBoolean("canAskAgain", true)
+            }
+            promise.resolve(result)
+            return
+        }
+        if (reactApplicationContext.currentActivity == null) {
+            val result = Arguments.createMap().apply {
+                putBoolean("granted", false)
+                putBoolean("canAskAgain", true)
+            }
+            promise.resolve(result)
+            return
+        }
+        requestPermissionsUnified(
+            permissions = calendarPermissions,
+            requestCode = REQ_CALENDAR_PERMISSIONS,
+            requiredPermissions = calendarPermissions
+        ) { granted, canAskAgain ->
+            val result = Arguments.createMap().apply {
+                putBoolean("granted", granted)
+                putBoolean("canAskAgain", canAskAgain)
+            }
+            promise.resolve(result)
+        }
+    }
+
+    @ReactMethod
+    fun upsertFollowUpCalendarEvent(
+        existingCalendarId: String,
+        existingEventId: String,
+        startAtMs: Double,
+        promise: Promise
+    ) {
+        CallerIdOverlayManager.ioExecutor.execute {
+            val syncResult = FollowUpCalendarManager.upsertFollowUpEvent(
+                context = reactApplicationContext,
+                existingCalendarId = existingCalendarId,
+                existingEventId = existingEventId,
+                startAtMs = startAtMs.toLong()
+            )
+            val result = Arguments.createMap().apply {
+                putBoolean("ok", syncResult.ok)
+                putString("calendarId", syncResult.calendarId)
+                putString("eventId", syncResult.eventId)
+                putString("errorCode", syncResult.errorCode)
+                putString("message", syncResult.message)
+            }
+            promise.resolve(result)
+        }
+    }
+
+    @ReactMethod
+    fun deleteFollowUpCalendarEvent(existingEventId: String, promise: Promise) {
+        CallerIdOverlayManager.ioExecutor.execute {
+            val deleted = FollowUpCalendarManager.deleteFollowUpEvent(
+                context = reactApplicationContext,
+                existingEventId = existingEventId
+            )
+            promise.resolve(deleted)
+        }
+    }
+}
+`;
+}
+
+function buildFollowUpCalendarManagerKt(packageName: string): string {
+  return `package ${packageName}.callerid
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
+import android.provider.CalendarContract
+import androidx.core.content.ContextCompat
+import java.util.TimeZone
+
+data class CalendarSyncResult(
+    val ok: Boolean,
+    val calendarId: String = "",
+    val eventId: String = "",
+    val errorCode: String = "",
+    val message: String = "",
+)
+
+object FollowUpCalendarManager {
+
+    private const val EVENT_TITLE = "Follow-up Pending • Plamani"
+    private const val EVENT_DESCRIPTION = "You have a follow-up pending. Please check Plamani."
+    private const val EVENT_DURATION_MS = 15L * 60L * 1000L
+
+    fun hasCalendarPermission(context: Context): Boolean {
+        val appContext = context.applicationContext
+        return ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.READ_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.WRITE_CALENDAR
+            ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun findBestWritableCalendarId(context: Context): Long? {
+        val appContext = context.applicationContext
+        val projection = arrayOf(
+            CalendarContract.Calendars._ID,
+            CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+            CalendarContract.Calendars.IS_PRIMARY,
+            CalendarContract.Calendars.ACCOUNT_TYPE,
+            CalendarContract.Calendars.VISIBLE,
+            CalendarContract.Calendars.SYNC_EVENTS
+        )
+
+        var bestId: Long? = null
+        var bestScore = Int.MIN_VALUE
+
+        try {
+            appContext.contentResolver.query(
+                CalendarContract.Calendars.CONTENT_URI,
+                projection,
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(CalendarContract.Calendars._ID)
+                val accessIdx = cursor.getColumnIndex(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL)
+                val primaryIdx = cursor.getColumnIndex(CalendarContract.Calendars.IS_PRIMARY)
+                val accountTypeIdx = cursor.getColumnIndex(CalendarContract.Calendars.ACCOUNT_TYPE)
+                val visibleIdx = cursor.getColumnIndex(CalendarContract.Calendars.VISIBLE)
+                val syncIdx = cursor.getColumnIndex(CalendarContract.Calendars.SYNC_EVENTS)
+
+                while (cursor.moveToNext()) {
+                    if (idIdx < 0 || accessIdx < 0) {
+                        continue
+                    }
+                    val calId = cursor.getLong(idIdx)
+                    val accessLevel = cursor.getInt(accessIdx)
+                    if (calId <= 0L || accessLevel < CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR) {
+                        continue
+                    }
+
+                    val isPrimary = if (primaryIdx >= 0) cursor.getInt(primaryIdx) == 1 else false
+                    val accountType = if (accountTypeIdx >= 0) cursor.getString(accountTypeIdx) ?: "" else ""
+                    val isVisible = if (visibleIdx >= 0) cursor.getInt(visibleIdx) == 1 else true
+                    val isSyncing = if (syncIdx >= 0) cursor.getInt(syncIdx) == 1 else false
+
+                    var score = 0
+                    if (accountType == "com.google") score += 100
+                    if (isPrimary) score += 50
+                    if (isVisible) score += 20
+                    if (isSyncing) score += 15
+                    if (accessLevel >= CalendarContract.Calendars.CAL_ACCESS_OWNER) score += 10
+
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestId = calId
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            return null
+        }
+
+        return bestId
+    }
+
+    private fun isEventActive(context: Context, eventId: Long): Boolean {
+        if (eventId <= 0L) {
+            return false
+        }
+        val appContext = context.applicationContext
+        val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
+        val projection = arrayOf(
+            CalendarContract.Events._ID,
+            CalendarContract.Events.DELETED
+        )
+        return try {
+            appContext.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) {
+                    return@use false
+                }
+                val deletedIdx = cursor.getColumnIndex(CalendarContract.Events.DELETED)
+                val deleted = if (deletedIdx >= 0) cursor.getInt(deletedIdx) else 0
+                deleted != 1
+            } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun replaceEventAlertReminder(context: Context, eventId: Long) {
+        val resolver = context.applicationContext.contentResolver
+        try {
+            resolver.delete(
+                CalendarContract.Reminders.CONTENT_URI,
+                "${'$'}{CalendarContract.Reminders.EVENT_ID} = ?",
+                arrayOf(eventId.toString())
+            )
+            val reminderValues = ContentValues().apply {
+                put(CalendarContract.Reminders.EVENT_ID, eventId)
+                put(CalendarContract.Reminders.MINUTES, 0)
+                put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
+            }
+            resolver.insert(CalendarContract.Reminders.CONTENT_URI, reminderValues)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun upsertFollowUpEvent(
+        context: Context,
+        existingCalendarId: String,
+        existingEventId: String,
+        startAtMs: Long,
+    ): CalendarSyncResult {
+        val appContext = context.applicationContext
+        if (!hasCalendarPermission(appContext)) {
+            return CalendarSyncResult(
+                ok = false,
+                errorCode = "PERMISSION_DENIED",
+                message = "Calendar permission is needed to sync follow-up events."
+            )
+        }
+        if (startAtMs <= 0L) {
+            return CalendarSyncResult(
+                ok = false,
+                errorCode = "INVALID_DATE",
+                message = "Please choose a valid follow-up date and time."
+            )
+        }
+
+        val resolver = appContext.contentResolver
+        val parsedEventId = existingEventId.trim().toLongOrNull() ?: -1L
+        val timeZoneId = TimeZone.getDefault().id
+        val endAtMs = startAtMs + EVENT_DURATION_MS
+
+        if (parsedEventId > 0L && isEventActive(appContext, parsedEventId)) {
+            return try {
+                val updateValues = ContentValues().apply {
+                    put(CalendarContract.Events.TITLE, EVENT_TITLE)
+                    put(CalendarContract.Events.DESCRIPTION, EVENT_DESCRIPTION)
+                    put(CalendarContract.Events.DTSTART, startAtMs)
+                    put(CalendarContract.Events.DTEND, endAtMs)
+                    put(CalendarContract.Events.EVENT_TIMEZONE, timeZoneId)
+                    put(CalendarContract.Events.HAS_ALARM, 1)
+                }
+                val eventUri = ContentUris.withAppendedId(
+                    CalendarContract.Events.CONTENT_URI,
+                    parsedEventId
+                )
+                val updatedRows = resolver.update(eventUri, updateValues, null, null)
+                if (updatedRows > 0) {
+                    replaceEventAlertReminder(appContext, parsedEventId)
+                    CalendarSyncResult(
+                        ok = true,
+                        calendarId = existingCalendarId.trim(),
+                        eventId = parsedEventId.toString()
+                    )
+                } else {
+                    insertFreshEvent(appContext, startAtMs, endAtMs, timeZoneId)
+                }
+            } catch (_: Exception) {
+                insertFreshEvent(appContext, startAtMs, endAtMs, timeZoneId)
+            }
+        }
+
+        return insertFreshEvent(appContext, startAtMs, endAtMs, timeZoneId)
+    }
+
+    private fun insertFreshEvent(
+        appContext: Context,
+        startAtMs: Long,
+        endAtMs: Long,
+        timeZoneId: String,
+    ): CalendarSyncResult {
+        val targetCalendarId = findBestWritableCalendarId(appContext)
+            ?: return CalendarSyncResult(
+                ok = false,
+                errorCode = "NO_WRITABLE_CALENDAR",
+                message = "No writable calendar found on this phone. Sign in to Google Calendar or enable a local calendar."
+            )
+
+        return try {
+            val values = ContentValues().apply {
+                put(CalendarContract.Events.CALENDAR_ID, targetCalendarId)
+                put(CalendarContract.Events.TITLE, EVENT_TITLE)
+                put(CalendarContract.Events.DESCRIPTION, EVENT_DESCRIPTION)
+                put(CalendarContract.Events.DTSTART, startAtMs)
+                put(CalendarContract.Events.DTEND, endAtMs)
+                put(CalendarContract.Events.EVENT_TIMEZONE, timeZoneId)
+                put(CalendarContract.Events.HAS_ALARM, 1)
+            }
+            val insertedUri =
+                appContext.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
+            val newEventId = insertedUri?.let { ContentUris.parseId(it) } ?: -1L
+            if (newEventId <= 0L) {
+                return CalendarSyncResult(
+                    ok = false,
+                    errorCode = "INSERT_FAILED",
+                    message = "Unable to add the follow-up event to your Calendar."
+                )
+            }
+            replaceEventAlertReminder(appContext, newEventId)
+            CalendarSyncResult(
+                ok = true,
+                calendarId = targetCalendarId.toString(),
+                eventId = newEventId.toString()
+            )
+        } catch (_: Exception) {
+            CalendarSyncResult(
+                ok = false,
+                errorCode = "INSERT_FAILED",
+                message = "Unable to add the follow-up event to your Calendar."
+            )
+        }
+    }
+
+    fun deleteFollowUpEvent(context: Context, existingEventId: String): Boolean {
+        val eventId = existingEventId.trim().toLongOrNull() ?: return true
+        if (eventId <= 0L) {
+            return true
+        }
+        val appContext = context.applicationContext
+        if (!hasCalendarPermission(appContext)) {
+            return false
+        }
+        return try {
+            val eventUri = ContentUris.withAppendedId(
+                CalendarContract.Events.CONTENT_URI,
+                eventId
+            )
+            // Standard non-syncadapter delete marks the event deleted so synced accounts (e.g. Google Calendar) remove it too.
+            appContext.contentResolver.delete(eventUri, null, null)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 }
 `;
@@ -2404,6 +2775,14 @@ const withAndroidCallerId: ConfigPlugin = (config) => {
       manifest,
       'android.permission.POST_NOTIFICATIONS'
     );
+    AndroidConfig.Permissions.ensurePermission(
+      manifest,
+      'android.permission.READ_CALENDAR'
+    );
+    AndroidConfig.Permissions.ensurePermission(
+      manifest,
+      'android.permission.WRITE_CALENDAR'
+    );
 
     const mainApp = AndroidConfig.Manifest.getMainApplicationOrThrow(manifest);
     const existingServices = mainApp.service ?? [];
@@ -2525,6 +2904,11 @@ const withAndroidCallerId: ConfigPlugin = (config) => {
         buildCallerIdPackageKt(packageName),
         'utf8'
       );
+      fs.writeFileSync(
+        path.join(callerIdDir, 'FollowUpCalendarManager.kt'),
+        buildFollowUpCalendarManagerKt(packageName),
+        'utf8'
+      );
 
       const layoutDir = path.join(androidMainDir, 'res', 'layout');
       const drawableDir = path.join(androidMainDir, 'res', 'drawable');
@@ -2567,6 +2951,11 @@ const withAndroidCallerId: ConfigPlugin = (config) => {
       fs.writeFileSync(
         path.join(drawableDir, 'overlay_badge_bg.xml'),
         OVERLAY_BADGE_BG_XML,
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(drawableDir, 'ic_caller_id_notification.xml'),
+        CALLER_ID_NOTIFICATION_ICON_XML,
         'utf8'
       );
 

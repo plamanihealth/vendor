@@ -1,68 +1,57 @@
-Implement **Phase 3 (End-to-End Local SQLite + Transactional Outbox Sync + Native Kotlin/Swift Caller ID)** in `/Users/pawan/WorkingDir/Projects/manuf/v2/app` to connect every screen in Phase 1 to the Phase 2 Express/PostgreSQL backend (`/Users/pawan/WorkingDir/Projects/manuf/v2/backend`, running on `http://localhost:4000/api/v1`).
+Work inside /Users/pawan/WorkingDir/Projects/manuf/v2 (both the backend and the app).
 
-Inspect the existing backend routes, Prisma schema (`User`, `Vendor`, `CallLog`, `VendorNote`), and DTOs in `v2/backend/src` first so every request payload, UUID, `phoneInt64`, `services` array, and timestamp matches the backend 1:1.
+Analyze all relevant files across the Prisma schema, backend API/sync code, local SQLite storage, state management, and UI screens, then implement both features together in one clean pass:
 
----
+1. Compact Service Tags with Scrollable Popup (for 24–26+ items)
+- On the contact/vendor profile screen, display the section title with the total count when there are multiple items (for example, "Services (25)").
+- Show only the first 4 tags on the profile card so the preview typically stays within about 2 rows on narrow Android phones, cutting off overly long single tag labels cleanly with an ellipsis.
+- When more tags exist beyond the cap, show a tappable "+N more" pill right after them (subtle accent style); hide it when everything fits within the cap.
+- Keep neutral pill styling so tags do not compete with Call or WhatsApp buttons, keep items in the order added, and ensure main-screen search still matches hidden tags.
+- Tapping "+N more" opens a scrollable bottom sheet or popup dialog (matching existing dialog styling, ~65–70% screen height) showing:
+  - Header with title, total item count, quick "Edit" link (if editing already exists on that screen), and close button.
+  - A compact search/filter bar when there are 8 or more items so users can quickly check supplies during a call, with a short friendly message when nothing matches.
+  - Wrapped, scrollable list of all matching tags handling long labels cleanly on narrow screens.
+  - Close via the close button, tapping outside, or the Android back button.
+- Check the edit form/dialog for viewing and adding 24–26+ tags and make that section scrollable if it gets cramped, without changing how tags are saved.
 
-### Part 1: Local SQLite Database & Repositories (`src/db/`)
-- Install `expo-sqlite`, `expo-secure-store`, and `@react-native-community/netinfo` only if missing from `package.json`.
-- Enable SQLite **WAL mode** (`PRAGMA journal_mode = WAL;`) so native Kotlin can read concurrently while React Native writes.
-- Initialize idempotent tables (`CREATE TABLE IF NOT EXISTS`) matching all Prisma models plus sync queue state:
-  - `user_profile` (local cache of logged-in user + company/profile details)
-  - `vendors` (with `UNIQUE`/`INDEX` on `phone_int64` for `<5ms` integer lookup, `services_json`, `last_note_snippet`, `sync_status`: `'SYNCED' | 'PENDING' | 'FAILED'`, `deleted_at`)
-  - `call_logs` (`vendor_id`, `direction`, `duration_seconds`, `called_at`, `sync_status`, `deleted_at`)
-  - `vendor_notes` (`vendor_id`, `content`, `sync_status`, `deleted_at`)
-  - `sync_outbox` (`id`, `entity_type`: `'PROFILE' | 'VENDOR' | 'CALL_LOG' | 'NOTE'`, `entity_id`, `operation`: `'CREATE' | 'UPDATE' | 'DELETE'`, `payload_json`, `created_at`, `retry_count`, `last_error`)
-- Build clean repository modules (`profileRepo.ts`, `vendorRepo.ts`, `callLogRepo.ts`, `noteRepo.ts`, `outboxRepo.ts`) so UI screens never execute raw SQL directly.
+2. Backend & Prisma Support for Optional Contact Link (`vendorId`) on Notes
+- Update the Prisma schema so `vendorId` (and its contact relation) on `VendorNote` is optional/nullable, keeping `callLogId` optional as well. Keep existing delete behavior for linked contacts so deleting a contact handles its own notes cleanly while standalone notes (`vendorId` is null) stay untouched.
+- Create a safe, non-destructive Prisma migration (do not wipe existing data) and regenerate the Prisma client.
+- Update backend validation, create/update/delete handlers, list/sync endpoints, and response shapes so notes with `vendorId: null` are supported end-to-end (still strictly scoped to the authenticated user). Verify sync handles server-side updates and deletions for standalone notes properly.
 
----
+3. App Local Storage, State & Calendar Sync for Standalone Notes
+- Update local SQLite storage with a safe migration for existing installs so the contact column on notes accepts null values without losing existing data.
+- Store and track standalone notes cleanly in app state separately from per-contact note lists. Skip updating any contact's last-note preview snippet when there is no contact linked.
+- Keep offline/online sync working identically for both contact-linked and standalone notes.
+- Support existing opt-in one-way Calendar sync for standalone notes using the exact same rules: fixed generic title/description ("Follow-up Pending • Plamani" / "You have a follow-up pending. Please check Plamani."), update only when follow-up time changes, skip text-only edits, and auto-delete the Calendar event + local mapping on Done, delete, toggle off, clear completed, or server-synced completion.
 
-### Part 2: Transactional Outbox Pipeline (`src/sync/SyncManager.ts`)
-Every write across the app must execute this atomic local-first flow:
-1. Run a single SQLite transaction that updates the local table (`sync_status = 'PENDING'`) AND inserts an event into `sync_outbox`.
-2. Immediately update the UI from SQLite (`<16ms`, zero network blocking).
-3. Asynchronously trigger `SyncManager.flushOutbox()` in FIFO order against `/api/v1/...` with `Authorization: Bearer <jwt>`.
-4. On `2xx`, mark the local record `sync_status = 'SYNCED'` and delete the row from `sync_outbox`. On offline/network errors, leave it `'PENDING'` and auto-retry when `NetInfo` reconnects, app foregrounds (`AppState`), or user pulls to refresh.
-5. Implement `SyncManager.pullAll()` (triggered on login, app foreground, and pull-to-refresh) to upsert server data into SQLite **without overwriting** any local row where `sync_status = 'PENDING'`, and refresh the native Caller ID lookup store afterward.
+4. Follow-Ups `+` Button, Required Date/Time Rule & Two Update Flows
+- Add a clean `+` floating action button on the Follow-Ups tab, positioned so it does not cover the bottom navigation bar or the last card's buttons (add enough bottom scroll padding on the list).
+- Creating a follow-up from the `+` button opens the shared note add/edit dialog with note text, follow-up date & time, the optional Calendar toggle, and an optional contact selector (blank by default).
+  - Require a follow-up date & time when creating a standalone note (no contact linked) — pre-fill a sensible upcoming rounded time or keep Save disabled with a short inline hint until set — so standalone notes can never become hidden orphans without a contact or a date.
+  - Keep date & time optional when creating/editing notes inside a contact's profile.
+- Group and render standalone notes cleanly alongside contact notes under the existing date-wise Follow-Ups headers (Overdue, Today, Tomorrow, future date for Active; Today, Yesterday, Earlier for Past) without crashing on missing contact fields. Include standalone notes in any relevant Follow-Ups count badges.
+- Handle the two types of updates clearly on Follow-Ups cards (keeping cards compact on ~360px screens):
+  - **Contact-linked note (has `vendorId`):**
+    - Show the existing compact layout (initials avatar, contact name, subtitle, 2-line note preview, Call, Calendar toggle, Done).
+    - Tapping the **card body** opens the contact's profile screen as before.
+    - Add a compact, unobtrusive **Edit** action on Active cards so users can quickly edit note text, date/time, or Calendar toggle right from Follow-Ups without navigating away (preserving the contact link).
+    - Clearing the date while editing removes it from Active Follow-Ups and deletes any synced Calendar event, while keeping the note inside that contact's timeline.
+  - **Standalone note (no `vendorId`):**
+    - Show a compact card with a note/checklist icon in the avatar circle, the **note text itself as the bold title** (up to 2 lines), and a quiet subtitle like "Personal note" or "No contact".
+    - Hide the **Call** button; keep **Calendar toggle** and **Done** (and offer **Delete** inside the edit dialog).
+    - Tapping the **card body** opens the **shared note add/edit dialog** directly.
+    - Keep follow-up date & time required when editing a standalone note (do not allow clearing it to blank; prompt the user to mark Done or Delete instead).
+    - When marked Done, show it under **Past** so clearing completed items or deleting it removes it cleanly (along with any synced Calendar event).
 
----
+Constraints & Verification:
+- Do not install any new npm packages.
+- Do not change AndroidManifest permissions, native Caller ID/Calendar code (unless a small compatibility fix is strictly needed), signing config, keystore, package IDs, or app version and version code.
+- Make sure both the Prisma migration and the local SQLite migration safely preserve existing notes and contacts.
+- Run TypeScript type checks on both backend and app (plus Prisma schema validation/generation) and fix any errors.
 
-### Part 3: Connect Every Section & CRUD Event End-to-End
-1. **Auth & My Profile (`AuthContext` + Profile Screen):**
-   - Google Sign-In (`POST /api/v1/auth/google`) & session validation (`GET /api/v1/auth/me`) stored in `SecureStore` + `user_profile`.
-   - **My Profile Add / Update:** Editing user/company profile details updates `user_profile` locally and queues `PROFILE:UPDATE`.
-   - **Logout:** Clears `SecureStore`, wipes local SQLite tables, and clears the native Caller ID store.
-2. **Vendors (List, Add, Update, Delete):**
-   - **Add / Update / Delete Vendor:** Performs atomic SQLite write + `sync_outbox` event (`VENDOR:CREATE` / `UPDATE` / `DELETE`), and immediately triggers `CallerIdBridge.syncDirectory()` so native caller identification reflects changes right away.
-3. **Vendor Notes / Messages (Create, Update, Delete):**
-   - **Create / Update / Delete Note:** Updates `vendor_notes` (and updates `vendors.last_note_snippet` for the Caller ID card), queues `NOTE:CREATE` / `UPDATE` / `DELETE`.
-4. **Call Logs (Auto-Log Saved Vendor Calls + Manual Log + Delete):**
-   - **Android:** When a call completes, normalize the phone number to `phone_int64`, match against SQLite `vendors`, and if matched, automatically insert a `CallLog` (`INCOMING` / `OUTGOING` / `MISSED`, `durationSeconds`, `calledAt`) + queue `CALL_LOG:CREATE`.
-   - **iOS & Fallback:** Log calls initiated via the in-app **Call** button and support **Manual "+ Log Call"** entry + `CALL_LOG:DELETE`.
-
----
-
-### Part 4: Pure Native Lightning-Fast Caller ID (Kotlin & Swift via Expo Config Plugin)
-Build a local Expo Config Plugin (`plugins/withNativeCallerId.ts`) registered in `app.json` + a native module bridge (`src/native/CallerIdBridge.ts`) that runs **100% native code (zero JS runtime boot during calls)** and **does nothing if the caller is not in `vendors`**:
-
-1. **Android — Pure Kotlin `CallScreeningService` + Native Floating Card (`<10ms` lookup):**
-   - Implement `VendorCallScreeningService.kt` extending `android.telecom.CallScreeningService` and register it in `AndroidManifest.xml` with `android.permission.BIND_SCREENING_SERVICE`, `SYSTEM_ALERT_WINDOW`, `READ_PHONE_STATE`, and `READ_CALL_LOG`.
-   - Inside `onScreenCall(callDetails)`:
-     - Extract and normalize the incoming phone number to a 64-bit `Long` (`phoneInt64`, stripping `+91`, leading `0`, spaces/dashes).
-     - Query the SQLite `vendors` table directly in read-only mode (`SELECT name, company_name, services_json, last_note_snippet FROM vendors WHERE phone_int64 = ? AND deleted_at IS NULL LIMIT 1`).
-     - **Always call `respondToCall(callDetails, CallResponse.Builder().build())` immediately** so ringing is never delayed.
-     - **If no row matches:** Exit silently and do nothing.
-     - **If a vendor matches:** Inflate a lightweight native Android XML/View floating overlay card (`WindowManager` with `TYPE_APPLICATION_OVERLAY`) styled like Truecaller—displaying **Vendor Name**, **Company Name**, **Service Tags**, **Last Note snippet**, and a dismiss (`✕`) button—and register a `TelephonyCallback` (`PhoneStateListener` fallback `< API 31`) to remove the overlay automatically on `CALL_STATE_IDLE`.
-   - Expose native helper methods in `CallerIdModule.kt` to check/request `RoleManager.ROLE_CALL_SCREENING` ("Caller ID & Spam App") and `Settings.canDrawOverlays(context)` ("Display over other apps").
-
-2. **iOS — Pure Swift `CallKit` Directory Extension (`0ms` call-time lookup):**
-   - Configure a `CXCallDirectoryProvider` App Extension target (`VendorCallDirectoryExtension`) and shared App Group (`group.com.plamani.vendor`) in the Expo Config Plugin.
-   - Whenever vendors are added, updated, deleted, or synced, write sorted `(phoneInt64, "Vendor Name • Company")` records into the shared App Group container and call `CXCallDirectoryManager.sharedInstance.reloadExtension(withIdentifier:)`.
-   - Inside `CallDirectoryHandler.swift` (`beginRequest(with context:)`), load the sorted `Int64` entries into `context.addIdentificationEntry(withNextSequentialPhoneNumber:label:)` so iOS displays the vendor identity natively on the incoming call screen without saving to Apple Contacts, and does nothing for unknown numbers.
-
----
-
-### Part 5: UI Polish & Verification
-- Add a clean Caller ID setup banner on the Home/Settings screen to grant the Android Caller ID role & overlay permission (or guide iOS users to enable the Call Blocking & Identification toggle).
-- Display a subtle sync status indicator for pending offline items.
-- Run `npx tsc --noEmit` in `v2/app` and ensure zero TypeScript errors.
+When finished, report back with:
+1. Summary of changed files across backend and app (including the Prisma migration and local SQLite migration).
+2. Confirmation of how standalone vs. contact-linked creation, editing, date-required validation, Past/delete behavior, and Calendar sync work.
+3. Confirmation of service-tag preview capping, search, bottom sheet closing, and edit-form scrolling for small (3–4 tags) and large (25+ tags) lists.
+4. TypeScript / Prisma check results, and the exact backend migration/deploy steps needed before testing the updated app on device.

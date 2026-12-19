@@ -130,11 +130,11 @@ export const ProfileSettingsScreen: React.FC<Props> = ({ navigation }) => {
                   />
                 </View>
                 <View style={styles.menuTitleCol}>
-                  <Text style={styles.menuTitle}>App Info & Battery Settings</Text>
+                  <Text style={styles.menuTitle}>Background Caller ID</Text>
                   <Text style={styles.menuSubtitle}>
                     {callerIdStatus.isIgnoringBatteryOptimizations
-                      ? 'Unrestricted battery active'
-                      : 'Allow unrestricted battery & background pop-ups'}
+                      ? 'Background access is active'
+                      : 'Allow background access so Caller ID works reliably when the app is closed'}
                   </Text>
                 </View>
               </View>

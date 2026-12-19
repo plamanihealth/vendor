@@ -35,6 +35,7 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
     recentsRows,
     contactsRows,
     followUpRows,
+    calendarSyncedNoteIds,
     activeFollowUpCount,
     pastFollowUpCount,
     isSelectionMode,
@@ -56,6 +57,7 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
     handleAllowCallerId,
     handleClearAllCallLogs,
     handleMarkFollowUpDone,
+    handleToggleFollowUpCalendar,
     handleClearPastFollowUps,
     handleCallFollowUp,
     enterSelectionMode,
@@ -110,10 +112,21 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
     [selectedVendorIds]
   );
 
+  const calendarSyncedIdSet = React.useMemo(
+    () => new Set(calendarSyncedNoteIds),
+    [calendarSyncedNoteIds]
+  );
+
   const renderItem = useCallback<ListRenderItem<HomeListRow>>(
     ({ item }) => {
       if (item.type === 'header') {
-        return <DateSectionHeader title={item.title} variant="list" />;
+        return (
+          <DateSectionHeader
+            title={item.title}
+            variant="list"
+            compact={activeTab === 'followUps'}
+          />
+        );
       }
 
       if (item.type === 'recent') {
@@ -133,6 +146,8 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
           <FollowUpRowCard
             item={item.followUp}
             variant={followUpSegment}
+            sectionIso={item.sectionIso}
+            isCalendarSynced={calendarSyncedIdSet.has(item.followUp.noteId)}
             onPressContact={handlePressFollowUpContact}
             onPressCall={(followUp) => {
               void handleCallFollowUp(followUp);
@@ -141,6 +156,13 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
               followUpSegment === 'active'
                 ? (noteId) => {
                     void handleMarkFollowUpDone(noteId);
+                  }
+                : undefined
+            }
+            onPressToggleCalendar={
+              followUpSegment === 'active'
+                ? (followUp) => {
+                    void handleToggleFollowUpCalendar(followUp);
                   }
                 : undefined
             }
@@ -161,6 +183,8 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
       );
     },
     [
+      activeTab,
+      calendarSyncedIdSet,
       followUpSegment,
       handleCallFollowUp,
       handleCallVendor,
@@ -168,6 +192,7 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
       handleMarkFollowUpDone,
       handlePressFollowUpContact,
       handlePressVendor,
+      handleToggleFollowUpCalendar,
       isSelectionMode,
       selectedIdSet,
     ]
@@ -363,10 +388,20 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
         ) : null}
       </View>
 
-      <View style={styles.listContainer}>
+      <View
+        style={[
+          styles.listContainer,
+          activeTab === 'followUps' && styles.listContainerFollowUps,
+        ]}
+      >
         <FlashList
           data={activeRows}
-          extraData={{ isSelectionMode, selectedVendorIds, followUpSegment }}
+          extraData={{
+            isSelectionMode,
+            selectedVendorIds,
+            followUpSegment,
+            calendarSyncedNoteIds,
+          }}
           renderItem={renderItem}
           getItemType={getItemType}
           keyExtractor={keyExtractor}
@@ -376,7 +411,10 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
           }}
           onEndReached={activeTab === 'recents' ? loadMoreRecents : undefined}
           onEndReachedThreshold={0.4}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={[
+            styles.listContent,
+            activeTab === 'followUps' && styles.listContentFollowUps,
+          ]}
           showsVerticalScrollIndicator={false}
           ListEmptyComponent={
             <View style={styles.emptyState}>
@@ -668,9 +706,15 @@ const styles = StyleSheet.create({
     flex: 1,
     position: 'relative',
   },
+  listContainerFollowUps: {
+    backgroundColor: theme.colors.surface,
+  },
   listContent: {
     paddingHorizontal: theme.spacing.margin,
     paddingBottom: 96,
+  },
+  listContentFollowUps: {
+    paddingTop: theme.spacing.spaceXs,
   },
   emptyState: {
     alignItems: 'center',

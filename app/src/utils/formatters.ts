@@ -170,3 +170,104 @@ export function isFollowUpOverdue(isoString: string): boolean {
   }
   return ts < Date.now();
 }
+
+function getLocalDayStartMs(date: Date): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+export function getActiveFollowUpSectionKey(
+  isoString: string,
+  nowMs: number = Date.now()
+): { key: string; title: string } {
+  const target = new Date(isoString);
+  const ts = target.getTime();
+  if (Number.isNaN(ts)) {
+    return { key: 'invalid', title: 'Upcoming' };
+  }
+  if (ts < nowMs) {
+    return { key: 'overdue', title: 'Overdue' };
+  }
+
+  const now = new Date(nowMs);
+  const dayDiff = Math.round(
+    (getLocalDayStartMs(target) - getLocalDayStartMs(now)) / 86_400_000
+  );
+  if (dayDiff <= 0) {
+    return { key: 'today', title: 'Today' };
+  }
+  if (dayDiff === 1) {
+    return { key: 'tomorrow', title: 'Tomorrow' };
+  }
+
+  const yyyy = target.getFullYear();
+  const mm = String(target.getMonth() + 1).padStart(2, '0');
+  const dd = String(target.getDate()).padStart(2, '0');
+  const includeYear = yyyy !== now.getFullYear();
+  const title = target.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    ...(includeYear ? { year: 'numeric' } : {}),
+  });
+  return { key: `date-${yyyy}-${mm}-${dd}`, title };
+}
+
+export function getPastFollowUpSectionKey(
+  updatedOrFollowUpIso: string
+): { key: DateGroup; title: string } {
+  const group = formatDateGroupFromIso(updatedOrFollowUpIso);
+  if (group === 'TODAY') {
+    return { key: 'TODAY', title: 'Today' };
+  }
+  if (group === 'YESTERDAY') {
+    return { key: 'YESTERDAY', title: 'Yesterday' };
+  }
+  return { key: 'EARLIER', title: 'Earlier' };
+}
+
+export function formatFollowUpCardPillLabel(
+  followUpAtIso: string,
+  variant: 'active' | 'past',
+  isOverdue: boolean,
+  sectionIso?: string
+): string {
+  const target = new Date(followUpAtIso);
+  if (Number.isNaN(target.getTime())) {
+    return '';
+  }
+
+  const timePart = formatCurrentTimeLabel(target);
+
+  if (variant === 'active') {
+    if (!isOverdue) {
+      return timePart;
+    }
+    const now = new Date();
+    const dayDiff = Math.round(
+      (getLocalDayStartMs(now) - getLocalDayStartMs(target)) / 86_400_000
+    );
+    if (dayDiff <= 0) {
+      return timePart;
+    }
+    if (dayDiff === 1) {
+      return `Yesterday, ${timePart}`;
+    }
+    const includeYear = target.getFullYear() !== now.getFullYear();
+    const datePart = target.toLocaleDateString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      ...(includeYear ? { year: 'numeric' } : {}),
+    });
+    return `${datePart}, ${timePart}`;
+  }
+
+  const sectionGroup = sectionIso ? formatDateGroupFromIso(sectionIso) : null;
+  const targetGroup = formatDateGroupFromIso(followUpAtIso);
+  if (
+    sectionGroup &&
+    sectionGroup === targetGroup &&
+    (sectionGroup === 'TODAY' || sectionGroup === 'YESTERDAY')
+  ) {
+    return timePart;
+  }
+  return formatFollowUpDateTime(followUpAtIso);
+}

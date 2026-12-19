@@ -20,21 +20,22 @@ const FEATURE_HIGHLIGHTS: readonly FeatureHighlight[] = [
   {
     id: 'caller-id-ring',
     icon: 'call',
-    title: 'Caller ID on Ring',
-    description: 'See saved tags and your last note before picking up.',
+    title: 'Saved Caller Context',
+    description: 'See memory tags and your latest note when saved contacts call.',
   },
   {
     id: 'separate-work-book',
     icon: 'business-center',
-    title: 'Separate Work Book',
+    title: 'Separate Work Contacts',
     description:
-      'Keep clients, leads, and suppliers out of your personal phonebook.',
+      'Keep business and vendor contacts in Plamani, separate from your phone Contacts.',
   },
   {
     id: 'simple-follow-ups',
     icon: 'event-note',
-    title: 'Simple Follow-Ups',
-    description: 'Turn call notes into scheduled callbacks across devices.',
+    title: 'Notes, History & Follow-Ups',
+    description:
+      'Track call history, manage follow-ups, work offline, and call, WhatsApp, or share.',
   },
 ];
 
@@ -57,12 +58,13 @@ export const WelcomeAuthScreen: React.FC = () => {
           <Text
             numberOfLines={1}
             adjustsFontSizeToFit
+            minimumFontScale={0.85}
             style={styles.headline}
           >
-            Know Every Caller.
+            Know business callers
           </Text>
           <Text style={styles.subtitle}>
-            Separate work contacts, instant caller notes, and simple follow-ups.
+            See saved notes, tags, and follow-ups when your business contacts call.
           </Text>
         </View>
 
@@ -99,11 +101,15 @@ export const WelcomeAuthScreen: React.FC = () => {
           <AppButton
             label="Sign in with Google"
             variant="outline"
-            height={50}
+            height={54}
+            borderRadius={theme.radii.md}
             loading={isSigningIn}
             onPress={() => void handleGoogleSignIn()}
+            style={styles.googleButton}
+            textStyle={styles.googleButtonLabel}
             leftIcon={
               <View style={styles.googleIconBadge}>
+                <View style={styles.googleIconRing} />
                 <Text style={styles.googleIconText}>G</Text>
               </View>
             }
@@ -130,7 +136,7 @@ export const WelcomeAuthScreen: React.FC = () => {
 
             <InfoBanner
               iconName="lock"
-              message="256-bit encrypted • Your contacts stay private"
+              message="Encrypted in transit (HTTPS) • Your contacts stay private"
               style={styles.encryptionNote}
             />
           </View>
@@ -163,10 +169,10 @@ const styles = StyleSheet.create({
   subtitle: {
     ...theme.typography.bodyMd,
     fontSize: 15,
-    lineHeight: 24,
+    lineHeight: 22,
     color: theme.colors.textBody,
     textAlign: 'center',
-    maxWidth: 300,
+    maxWidth: 320,
     marginTop: theme.spacing.spaceXs,
   },
   featuresList: {
@@ -222,17 +228,44 @@ const styles = StyleSheet.create({
     color: theme.colors.onDangerContainer,
     flex: 1,
   },
+  googleButton: {
+    backgroundColor: theme.colors.surfaceCard,
+    borderWidth: 1.5,
+    borderColor: theme.colors.borderVariant,
+    ...theme.shadows.level2,
+  },
+  googleButtonLabel: {
+    ...theme.typography.labelLg,
+    fontSize: 16,
+    fontWeight: '700',
+    color: theme.colors.textHeading,
+  },
   googleIconBadge: {
-    width: 22,
-    height: 22,
+    width: 24,
+    height: 24,
     borderRadius: theme.radii.full,
-    backgroundColor: theme.colors.surfaceSubtle,
+    backgroundColor: theme.colors.surfaceCard,
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
+  },
+  googleIconRing: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderRadius: theme.radii.full,
+    borderWidth: 2,
+    borderTopColor: theme.colors.googleRed,
+    borderLeftColor: theme.colors.googleYellow,
+    borderBottomColor: theme.colors.googleGreen,
+    borderRightColor: theme.colors.googleBlue,
   },
   googleIconText: {
-    ...theme.typography.labelLg,
-    fontWeight: '700',
+    fontSize: 13,
+    lineHeight: 16,
+    fontWeight: '800',
     color: theme.colors.googleBlue,
   },
   legalContainer: {

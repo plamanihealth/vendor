@@ -1,6 +1,5 @@
 export type AuthStackParamList = {
   Splash: undefined;
-  ConsentPermission: undefined;
   WelcomeAuth: undefined;
 };
 

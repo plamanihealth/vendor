@@ -1,4 +1,9 @@
-import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
+import {
+  DeviceEventEmitter,
+  NativeModules,
+  PermissionsAndroid,
+  Platform,
+} from 'react-native';
 import type { CallDirection } from '../models/CallLog';
 import { vendorRepo, type CallerDirectoryEntry } from '../db/vendorRepo';
 
@@ -37,6 +42,19 @@ export interface RuntimePermissionsResult {
   canAskAgain: boolean;
 }
 
+export interface CalendarPermissionsResult {
+  granted: boolean;
+  canAskAgain: boolean;
+}
+
+export interface CalendarEventSyncResult {
+  ok: boolean;
+  calendarId: string;
+  eventId: string;
+  errorCode?: string;
+  message?: string;
+}
+
 export interface CompletedVendorCall {
   osCallKey: string;
   vendorId: string;
@@ -70,6 +88,23 @@ interface NativeCallerIdModule {
   clearDirectory?: () => Promise<boolean>;
   consumeCompletedCalls?: () => Promise<string>;
   placeDirectCall?: (phoneNumber: string) => Promise<boolean>;
+  checkCalendarPermission?: () => Promise<boolean>;
+  requestCalendarPermissions?: () => Promise<{
+    granted?: boolean;
+    canAskAgain?: boolean;
+  }>;
+  upsertFollowUpCalendarEvent?: (
+    existingCalendarId: string,
+    existingEventId: string,
+    startAtMs: number
+  ) => Promise<{
+    ok?: boolean;
+    calendarId?: string;
+    eventId?: string;
+    errorCode?: string;
+    message?: string;
+  }>;
+  deleteFollowUpCalendarEvent?: (existingEventId: string) => Promise<boolean>;
 }
 
 function getNativeModule(): NativeCallerIdModule | null {
@@ -90,10 +125,9 @@ function parseCompletedCalls(rawJson: string): CompletedVendorCall[] {
     if (!Array.isArray(parsed)) {
       return [];
     }
-
     const result: CompletedVendorCall[] = [];
     for (const item of parsed) {
-      if (typeof item !== 'object' || item === null) {
+      if (!item || typeof item !== 'object') {
         continue;
       }
       const record = item as Record<string, unknown>;
@@ -102,11 +136,9 @@ function parseCompletedCalls(rawJson: string): CompletedVendorCall[] {
       const phoneInt64 =
         typeof record.phoneInt64 === 'string'
           ? record.phoneInt64
-          : typeof record.phoneInt64 === 'number'
-            ? String(record.phoneInt64)
-            : '';
+          : String(record.phoneInt64 ?? '');
       const rawDirection =
-        typeof record.direction === 'string' ? record.direction : 'incoming';
+        typeof record.direction === 'string' ? record.direction.toLowerCase() : 'incoming';
       const direction: CallDirection = VALID_DIRECTIONS.includes(
         rawDirection as CallDirection
       )
@@ -209,16 +241,17 @@ export const CallerIdBridge = {
     const mod = getNativeModule();
     if (Platform.OS !== 'android' || !mod?.requestRuntimePermissions) {
       return {
-        granted: false,
-        hasPhonePermissions: false,
+        granted: Platform.OS !== 'android',
+        hasPhonePermissions: Platform.OS !== 'android',
         canAskAgain: true,
       };
     }
     try {
       const res = await mod.requestRuntimePermissions();
+      const phoneOk = Boolean(res.hasPhonePermissions ?? res.granted);
       return {
         granted: Boolean(res.granted),
-        hasPhonePermissions: Boolean(res.hasPhonePermissions),
+        hasPhonePermissions: phoneOk,
         canAskAgain: res.canAskAgain !== false,
       };
     } catch {
@@ -244,7 +277,7 @@ export const CallerIdBridge = {
 
   subscribeCompletedCalls(onChanged: () => void): () => void {
     if (Platform.OS !== 'android') {
-      return () => {};
+      return () => undefined;
     }
     const sub = DeviceEventEmitter.addListener('CallerIdCompletedCallsChanged', onChanged);
     return () => {
@@ -397,6 +430,119 @@ export const CallerIdBridge = {
     }
     try {
       return await mod.placeDirectCall(phoneNumber);
+    } catch {
+      return false;
+    }
+  },
+
+  async checkCalendarPermission(): Promise<boolean> {
+    if (Platform.OS !== 'android') {
+      return false;
+    }
+    const mod = getNativeModule();
+    if (mod?.checkCalendarPermission) {
+      try {
+        return await mod.checkCalendarPermission();
+      } catch {
+        return false;
+      }
+    }
+    try {
+      const readOk = await PermissionsAndroid.check(
+        PermissionsAndroid.PERMISSIONS.READ_CALENDAR
+      );
+      const writeOk = await PermissionsAndroid.check(
+        PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR
+      );
+      return readOk && writeOk;
+    } catch {
+      return false;
+    }
+  },
+
+  async requestCalendarPermissions(): Promise<CalendarPermissionsResult> {
+    if (Platform.OS !== 'android') {
+      return { granted: false, canAskAgain: false };
+    }
+    const mod = getNativeModule();
+    if (mod?.requestCalendarPermissions) {
+      try {
+        const res = await mod.requestCalendarPermissions();
+        return {
+          granted: Boolean(res.granted),
+          canAskAgain: res.canAskAgain !== false,
+        };
+      } catch {
+        return { granted: false, canAskAgain: true };
+      }
+    }
+    try {
+      const results = await PermissionsAndroid.requestMultiple([
+        PermissionsAndroid.PERMISSIONS.READ_CALENDAR,
+        PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR,
+      ]);
+      const granted =
+        results[PermissionsAndroid.PERMISSIONS.READ_CALENDAR] ===
+          PermissionsAndroid.RESULTS.GRANTED &&
+        results[PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR] ===
+          PermissionsAndroid.RESULTS.GRANTED;
+      const canAskAgain =
+        results[PermissionsAndroid.PERMISSIONS.READ_CALENDAR] !==
+          PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN &&
+        results[PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR] !==
+          PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN;
+      return { granted, canAskAgain };
+    } catch {
+      return { granted: false, canAskAgain: true };
+    }
+  },
+
+  async upsertFollowUpCalendarEvent(params: {
+    existingCalendarId?: string;
+    existingEventId?: string;
+    startAtMs: number;
+  }): Promise<CalendarEventSyncResult> {
+    const mod = getNativeModule();
+    if (Platform.OS !== 'android' || !mod?.upsertFollowUpCalendarEvent) {
+      return {
+        ok: false,
+        calendarId: '',
+        eventId: '',
+        errorCode: 'UNSUPPORTED',
+        message: 'Phone calendar sync is available on Android devices.',
+      };
+    }
+    try {
+      const res = await mod.upsertFollowUpCalendarEvent(
+        params.existingCalendarId ?? '',
+        params.existingEventId ?? '',
+        params.startAtMs
+      );
+      return {
+        ok: Boolean(res.ok),
+        calendarId: res.calendarId ?? '',
+        eventId: res.eventId ?? '',
+        errorCode: res.errorCode ?? '',
+        message: res.message ?? '',
+      };
+    } catch {
+      return {
+        ok: false,
+        calendarId: '',
+        eventId: '',
+        errorCode: 'SYNC_ERROR',
+        message: 'Unable to sync event with your phone calendar.',
+      };
+    }
+  },
+
+  async deleteFollowUpCalendarEvent(existingEventId: string): Promise<boolean> {
+    const mod = getNativeModule();
+    if (Platform.OS !== 'android' || !mod?.deleteFollowUpCalendarEvent) {
+      return false;
+    }
+    try {
+      return await mod.deleteFollowUpCalendarEvent(existingEventId);
     } catch {
       return false;
     }

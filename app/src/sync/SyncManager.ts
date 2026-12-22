@@ -22,9 +22,15 @@ import { getSyncMeta, setSyncMeta } from '../db/database';
 import { noteRepo } from '../db/noteRepo';
 import {
   deleteOutboxItems,
+  dismissFailedOutboxItem,
+  getFailedOutboxItems,
   getPendingOutboxCount,
   getPendingOutboxItems,
+  getRetryableOutboxCount,
+  markOutboxItemStatus,
+  type OutboxStatus,
   recordOutboxError,
+  retryFailedOutboxItems,
   type SyncOutboxRow,
 } from '../db/outboxRepo';
 import { mapApiUserToUser, profileRepo } from '../db/profileRepo';
@@ -38,7 +44,8 @@ const META_CALL_LOG_LAST_PULLED_AT = 'call_logs_last_pulled_at';
 const META_NOTE_LAST_PULLED_AT = 'notes_last_pulled_at';
 
 const MAX_REFLUSH_ROUNDS = 3;
-const RECONNECT_RETRY_DELAY_MS = 2500;
+const BASE_RECONNECT_RETRY_DELAY_MS = 2500;
+const MAX_RECONNECT_RETRY_DELAY_MS = 60_000;
 const MAX_PERMANENT_ERROR_RETRIES = 2;
 const OWNER_PROFILE_REFRESH_MIN_INTERVAL_MS = 10 * 60 * 1000;
 
@@ -90,23 +97,33 @@ function isSplittableClientError(error: unknown): boolean {
   );
 }
 
-function isUnrecoverableSingleItemError(
-  error: unknown,
-  row: SyncOutboxRow
-): boolean {
+function isUnrecoverableSingleItemError(error: unknown): boolean {
   if (!(error instanceof ApiError) || isInvalidSessionApiError(error)) {
     return false;
   }
-  if (error.status === 404) {
-    return true;
+  return error.status === 404;
+}
+
+function classifyTerminalRowFailure(
+  error: unknown,
+  row: SyncOutboxRow
+): OutboxStatus | null {
+  if (!(error instanceof ApiError) || isInvalidSessionApiError(error)) {
+    return null;
+  }
+  if (error.status === 409) {
+    return 'CONFLICT';
+  }
+  if (error.status === 403) {
+    return 'FAILED';
   }
   if (
     (error.status === 400 || error.status === 422) &&
     row.retryCount >= MAX_PERMANENT_ERROR_RETRIES
   ) {
-    return true;
+    return 'FAILED';
   }
-  return false;
+  return null;
 }
 
 class SyncManagerImpl {
@@ -119,6 +136,7 @@ class SyncManagerImpl {
   private activeSyncDepth = 0;
   private lastOwnerRefreshAtMs = 0;
   private reconnectRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectRetryAttempt = 0;
   private netInfoUnsubscribe: NetInfoSubscription | null = null;
   private appStateSubscription: EventSubscription | null = null;
   private callerIdCallsUnsubscribe: (() => void) | null = null;
@@ -149,14 +167,25 @@ class SyncManagerImpl {
     if (this.reconnectRetryTimer) {
       return;
     }
+    const delayMs = Math.min(
+      BASE_RECONNECT_RETRY_DELAY_MS * Math.pow(2, this.reconnectRetryAttempt),
+      MAX_RECONNECT_RETRY_DELAY_MS
+    );
+    this.reconnectRetryAttempt += 1;
     this.reconnectRetryTimer = setTimeout(() => {
       this.reconnectRetryTimer = null;
-      void this.flushOutbox({ bypassReachabilityCheck: true }).then((ok) => {
+      void this.flushOutbox({ bypassReachabilityCheck: true }).then(async (ok) => {
         if (ok) {
+          this.reconnectRetryAttempt = 0;
           void this.callbacks.onDataSynced?.();
+          return;
+        }
+        const retryable = await getRetryableOutboxCount();
+        if (retryable > 0) {
+          this.scheduleReconnectRetry();
         }
       });
-    }, RECONNECT_RETRY_DELAY_MS);
+    }, delayMs);
   }
 
   private async notifyPendingCount(): Promise<void> {
@@ -197,10 +226,29 @@ class SyncManagerImpl {
     return getPendingOutboxCount();
   }
 
+  async getFailedItems(): Promise<SyncOutboxRow[]> {
+    return getFailedOutboxItems();
+  }
+
+  async retryFailedItems(): Promise<boolean> {
+    const retried = await retryFailedOutboxItems();
+    await this.notifyPendingCount();
+    if (retried === 0) {
+      return true;
+    }
+    return this.syncNow({ bypassReachabilityCheck: true });
+  }
+
+  async dismissFailedItem(id: string): Promise<void> {
+    await dismissFailedOutboxItem(id);
+    await this.notifyPendingCount();
+  }
+
   async resetForLogout(): Promise<void> {
     this.sessionEpoch += 1;
     this.stopListeners();
     this.lastOwnerRefreshAtMs = 0;
+    this.reconnectRetryAttempt = 0;
     this.flushPendingAgain = false;
     this.pendingBypassReachability = false;
     await Promise.allSettled([
@@ -390,6 +438,7 @@ class SyncManagerImpl {
         return false;
       }
       if (items.length === 0) {
+        this.reconnectRetryAttempt = 0;
         this.clearReconnectRetryTimer();
         await this.notifyPendingCount();
         return true;
@@ -429,12 +478,58 @@ class SyncManagerImpl {
         idx += batch.length;
       }
 
+      this.reconnectRetryAttempt = 0;
       this.clearReconnectRetryTimer();
       return true;
     } finally {
       await this.notifyPendingCount();
       this.endSyncUiState();
     }
+  }
+
+  private async handleSingleRowFailure(
+    entityType: SyncOutboxRow['entityType'],
+    row: SyncOutboxRow,
+    error: unknown,
+    fallbackMessage: string
+  ): Promise<boolean> {
+    await this.handleApiError(error);
+    const message =
+      error instanceof ApiError
+        ? `[${error.status}] ${error.message}`
+        : error instanceof Error
+          ? error.message
+          : fallbackMessage;
+
+    const terminalStatus = classifyTerminalRowFailure(error, row);
+    if (terminalStatus) {
+      logger.warn(
+        `[SyncManager] Marking ${entityType} outbox item ${row.id} as ${terminalStatus} (preserving local data): ${message}`
+      );
+      await markOutboxItemStatus(row.id, terminalStatus, message);
+      await this.notifyPendingCount();
+      return true;
+    }
+
+    await recordOutboxError(row.id, message);
+
+    if (isUnrecoverableSingleItemError(error)) {
+      logger.error(
+        `[SyncManager] Dropping missing ${entityType} outbox item ${row.id}`,
+        error
+      );
+      await deleteOutboxItems([row.id]);
+      if (entityType === 'PROFILE') {
+        await profileRepo.markProfileSynced(row.entityId);
+      } else {
+        await this.markSingleEntitySynced(entityType, row);
+      }
+      await this.notifyPendingCount();
+      return true;
+    }
+
+    await this.notifyPendingCount();
+    return false;
   }
 
   private async flushProfileRow(row: SyncOutboxRow): Promise<boolean> {
@@ -459,20 +554,12 @@ class SyncManagerImpl {
       this.callbacks.onProfileSynced?.(syncedUser);
       return true;
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Failed to sync profile';
-      await recordOutboxError(row.id, message);
-      await this.handleApiError(error);
-      if (isUnrecoverableSingleItemError(error, row)) {
-        logger.error(
-          `[SyncManager] Dropping unrecoverable PROFILE outbox item ${row.id}`,
-          error
-        );
-        await deleteOutboxItems([row.id]);
-        await profileRepo.markProfileSynced(row.entityId);
-        return true;
-      }
-      return false;
+      return this.handleSingleRowFailure(
+        'PROFILE',
+        row,
+        error,
+        'Failed to sync profile'
+      );
     }
   }
 
@@ -493,13 +580,17 @@ class SyncManagerImpl {
     entityType: SyncOutboxRow['entityType'],
     batch: SyncOutboxRow[]
   ): Promise<boolean> {
+    if (batch.length === 1) {
+      return this.flushSingleEntityRow(entityType, batch[0]);
+    }
+
     try {
       await this.pushEntityBatch(entityType, batch);
       await deleteOutboxItems(batch.map((item) => item.id));
       await this.notifyPendingCount();
       return true;
     } catch (error) {
-      if (batch.length > 1 && isSplittableClientError(error)) {
+      if (isSplittableClientError(error)) {
         logger.warn(
           `[SyncManager] Splitting ${entityType} batch (${batch.length} items) after client error`,
           error
@@ -513,23 +604,17 @@ class SyncManagerImpl {
         return true;
       }
 
-      const message = error instanceof Error ? error.message : 'Sync batch failed';
+      const message =
+        error instanceof ApiError
+          ? `[${error.status}] ${error.message}`
+          : error instanceof Error
+            ? error.message
+            : 'Sync batch failed';
       for (const row of batch) {
         await recordOutboxError(row.id, message);
       }
       await this.handleApiError(error);
-
-      if (batch.length === 1 && isUnrecoverableSingleItemError(error, batch[0])) {
-        logger.error(
-          `[SyncManager] Dropping unrecoverable ${entityType} outbox item ${batch[0].id}`,
-          error
-        );
-        await deleteOutboxItems([batch[0].id]);
-        await this.markSingleEntitySynced(entityType, batch[0]);
-        await this.notifyPendingCount();
-        return true;
-      }
-
+      await this.notifyPendingCount();
       return false;
     }
   }
@@ -544,22 +629,12 @@ class SyncManagerImpl {
       await this.notifyPendingCount();
       return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Sync item failed';
-      await recordOutboxError(row.id, message);
-      await this.handleApiError(error);
-
-      if (isUnrecoverableSingleItemError(error, row)) {
-        logger.error(
-          `[SyncManager] Dropping unrecoverable ${entityType} outbox item ${row.id}`,
-          error
-        );
-        await deleteOutboxItems([row.id]);
-        await this.markSingleEntitySynced(entityType, row);
-        await this.notifyPendingCount();
-        return true;
-      }
-
-      return false;
+      return this.handleSingleRowFailure(
+        entityType,
+        row,
+        error,
+        'Sync item failed'
+      );
     }
   }
 
@@ -856,11 +931,12 @@ class SyncManagerImpl {
       if (state.isConnected && state.isInternetReachable !== false) {
         void this.flushOutbox().then(async (ok) => {
           if (ok) {
+            this.reconnectRetryAttempt = 0;
             void this.callbacks.onDataSynced?.();
             return;
           }
-          const remaining = await getPendingOutboxCount();
-          if (remaining > 0) {
+          const retryable = await getRetryableOutboxCount();
+          if (retryable > 0) {
             this.scheduleReconnectRetry();
           }
         });

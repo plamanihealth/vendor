@@ -68,7 +68,7 @@ export const ConsentPermissionScreen: React.FC = () => {
   } = useConsentController(handleProceed);
 
   return (
-    <ScreenWrapper backgroundColor={theme.colors.surfaceCard} edges={['top']}>
+    <ScreenWrapper backgroundColor={theme.colors.surfaceCard} edges={['top', 'bottom']}>
       <ScrollView
         contentContainerStyle={[
           styles.scrollContent,

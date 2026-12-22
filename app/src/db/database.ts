@@ -117,6 +117,7 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       operation TEXT NOT NULL,
       payload_json TEXT NOT NULL,
       created_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING',
       retry_count INTEGER NOT NULL DEFAULT 0,
       last_error TEXT
     );
@@ -281,6 +282,14 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       ON follow_up_calendar_events(contact_id);
   `);
 
+  // Ensure legacy sync_outbox tables have explicit status column
+  const outboxCols = await getTableColumns(db, 'sync_outbox');
+  if (!outboxCols.has('status')) {
+    await db.execAsync(
+      "ALTER TABLE sync_outbox ADD COLUMN status TEXT NOT NULL DEFAULT 'PENDING';"
+    );
+  }
+
   // Migrate any legacy pending outbox items and sync cursor keys cleanly
   await db.execAsync(`
     UPDATE sync_outbox SET entity_type = 'CONTACT' WHERE entity_type = 'VENDOR';
@@ -318,7 +327,6 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
 
   // Lightweight SQLite cleanup step to sanitize existing local rows containing dummy artifacts
   await db.execAsync(`
-    UPDATE my_contacts SET company_name = NULL WHERE company_name LIKE '% Enterprises';
     UPDATE my_contacts SET services_json = '[]' WHERE services_json LIKE '%B2B Supplier%';
     UPDATE my_contacts SET payment_terms = NULL WHERE payment_terms = 'Net 30 Days';
   `);

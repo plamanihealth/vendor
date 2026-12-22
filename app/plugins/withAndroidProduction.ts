@@ -9,6 +9,7 @@ import {
   withDangerousMod,
   withGradleProperties,
   withMainApplication,
+  withStringsXml,
 } from 'expo/config-plugins';
 
 export interface AndroidProductionPluginProps {
@@ -334,7 +335,34 @@ export const withAndroidProduction: ConfigPlugin<AndroidProductionPluginProps | 
       "$1signingConfig project.hasProperty('PLAMANI_UPLOAD_STORE_FILE') ? signingConfigs.release : signingConfigs.debug"
     );
 
+    if (!contents.includes('def isProd = (System.getenv("APP_PROFILE") ?: "dev") == "prod"')) {
+      contents = contents.replace(
+        /(defaultConfig\s*\{)/m,
+        'def isProd = (System.getenv("APP_PROFILE") ?: "dev") == "prod"\n    $1'
+      );
+    }
+    contents = contents.replace(
+      /applicationId\s+['"][^'"]+['"]/,
+      "applicationId isProd ? 'com.plamani.app' : 'com.plamani.app.dev'"
+    );
+    if (!contents.includes("resValue 'string', 'app_name'")) {
+      contents = contents.replace(
+        /(applicationId\s+isProd\s+\?\s+'com\.plamani\.app'\s+:\s+'com\.plamani\.app\.dev')/,
+        "$1\n        resValue 'string', 'app_name', isProd ? 'Plamani' : 'Plamani (Dev)'"
+      );
+    }
+
     mod.modResults.contents = contents;
+    return mod;
+  });
+
+  config = withStringsXml(config, (mod) => {
+    const resources = mod.modResults.resources;
+    if (Array.isArray(resources.string)) {
+      resources.string = resources.string.filter(
+        (item) => item.$?.name !== 'app_name'
+      );
+    }
     return mod;
   });
 

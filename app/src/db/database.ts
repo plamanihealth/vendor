@@ -129,16 +129,6 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       key TEXT PRIMARY KEY NOT NULL,
       value TEXT NOT NULL
     );
-
-    CREATE TABLE IF NOT EXISTS follow_up_calendar_events (
-      note_id TEXT PRIMARY KEY NOT NULL,
-      user_id TEXT NOT NULL,
-      contact_id TEXT,
-      calendar_id TEXT NOT NULL,
-      calendar_event_id TEXT NOT NULL,
-      synced_follow_up_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
   `);
 
   // Non-destructive upgrade migrations from legacy vendors / vendor_notes / vendor_id schema
@@ -253,33 +243,10 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       ON contact_notes(user_id, deleted_at, follow_up_status, follow_up_at);
   `);
 
-  const calendarCols = await getTableColumns(db, 'follow_up_calendar_events');
-  if (calendarCols.has('vendor_id') && !calendarCols.has('contact_id')) {
-    await db.execAsync(`
-      DROP INDEX IF EXISTS idx_followup_calendar_vendor;
-      CREATE TABLE follow_up_calendar_events_next (
-        note_id TEXT PRIMARY KEY NOT NULL,
-        user_id TEXT NOT NULL,
-        contact_id TEXT,
-        calendar_id TEXT NOT NULL,
-        calendar_event_id TEXT NOT NULL,
-        synced_follow_up_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-      INSERT INTO follow_up_calendar_events_next (
-        note_id, user_id, contact_id, calendar_id, calendar_event_id, synced_follow_up_at, updated_at
-      )
-      SELECT
-        note_id, user_id, vendor_id, calendar_id, calendar_event_id, synced_follow_up_at, updated_at
-      FROM follow_up_calendar_events;
-      DROP TABLE follow_up_calendar_events;
-      ALTER TABLE follow_up_calendar_events_next RENAME TO follow_up_calendar_events;
-    `);
-  }
-
   await db.execAsync(`
-    CREATE INDEX IF NOT EXISTS idx_followup_calendar_contact
-      ON follow_up_calendar_events(contact_id);
+    DROP INDEX IF EXISTS idx_followup_calendar_vendor;
+    DROP INDEX IF EXISTS idx_followup_calendar_contact;
+    DROP TABLE IF EXISTS follow_up_calendar_events;
   `);
 
   // Ensure legacy sync_outbox tables have explicit status column
@@ -384,7 +351,6 @@ export async function clearAllDatabaseTables(): Promise<void> {
     await db.execAsync(`
       DELETE FROM sync_outbox;
       DELETE FROM sync_meta;
-      DELETE FROM follow_up_calendar_events;
       DELETE FROM contact_notes;
       DELETE FROM call_logs;
       DELETE FROM my_contacts;

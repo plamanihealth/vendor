@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 
-import { calendarRepo, type FollowUpCalendarMapping } from '../db/calendarRepo';
 import { callLogRepo } from '../db/callLogRepo';
 import { contactRepo } from '../db/contactRepo';
 import { noteRepo } from '../db/noteRepo';
@@ -14,111 +13,105 @@ import type {
 import type { CreateContactInput, MyContact, UpdateContactInput } from '../models/Vendor';
 import { CallerIdBridge } from '../native/CallerIdBridge';
 import { SyncManager } from '../sync/SyncManager';
+import { mergeContactWithOwnerProfile } from '../utils/contactMerge';
 import { useAuthStore } from './useAuthStore';
 
-export interface CalendarSyncOutcome {
-  ok: boolean;
-  synced: boolean;
-  permissionDenied?: boolean;
-  canAskAgain?: boolean;
-  message?: string;
+const followUpAlarmQueueByNoteId = new Map<string, Promise<unknown>>();
+
+function enqueueFollowUpAlarmTask<T>(
+  noteId: string,
+  task: () => Promise<T>
+): Promise<T> {
+  const prev = followUpAlarmQueueByNoteId.get(noteId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  followUpAlarmQueueByNoteId.set(noteId, next);
+  const cleanup = () => {
+    if (followUpAlarmQueueByNoteId.get(noteId) === next) {
+      followUpAlarmQueueByNoteId.delete(noteId);
+    }
+  };
+  void next.then(cleanup, cleanup);
+  return next;
 }
 
-const NOOP_CALENDAR_OUTCOME: CalendarSyncOutcome = {
-  ok: true,
-  synced: false,
-};
+function normalizeResolvedContactName(name?: string | null): string {
+  return (name ?? '').replace(/\s+/g, ' ').trim();
+}
 
-async function cleanupCalendarMappings(
-  mappings: FollowUpCalendarMapping[]
-): Promise<void> {
-  if (mappings.length === 0) {
+function resolveContactNameFromList(
+  contacts: MyContact[],
+  contactId: string | null | undefined
+): string {
+  if (!contactId) {
+    return '';
+  }
+  const match = contacts.find((c) => c.id === contactId);
+  if (!match) {
+    return '';
+  }
+  return mergeContactWithOwnerProfile(match).name;
+}
+
+function buildFollowUpAlarmContent(
+  contactName?: string | null,
+  noteText?: string | null
+): { title: string; body: string } {
+  const cleanContact = normalizeResolvedContactName(contactName);
+  const cleanNote = (noteText ?? '').trim();
+  const title = cleanContact ? `${cleanContact} — Follow-up` : 'Follow-up Reminder';
+  const body = cleanNote || 'You have a scheduled follow-up in Plamani.';
+  return { title, body };
+}
+
+async function syncNoteFollowUpAlarm(params: {
+  noteId: string;
+  contactName?: string | null;
+  noteText?: string | null;
+  followUpAt?: string | null;
+  followUpStatus?: FollowUpStatus | null;
+  deletedAt?: string | null;
+}): Promise<void> {
+  await enqueueFollowUpAlarmTask(params.noteId, async () => {
+    const isPending =
+      !params.deletedAt &&
+      Boolean(params.followUpAt) &&
+      (params.followUpStatus === undefined || params.followUpStatus === 'PENDING');
+
+    if (!isPending || !params.followUpAt) {
+      await CallerIdBridge.cancelFollowUpAlarm(params.noteId);
+      return;
+    }
+
+    const triggerAtMs = new Date(params.followUpAt).getTime();
+    if (!Number.isFinite(triggerAtMs) || triggerAtMs <= Date.now()) {
+      await CallerIdBridge.cancelFollowUpAlarm(params.noteId);
+      return;
+    }
+
+    const { title, body } = buildFollowUpAlarmContent(
+      params.contactName,
+      params.noteText
+    );
+    await CallerIdBridge.scheduleFollowUpAlarm({
+      noteId: params.noteId,
+      title,
+      body,
+      triggerAtMs,
+    });
+  });
+}
+
+async function cancelFollowUpAlarms(noteIds: string[]): Promise<void> {
+  if (noteIds.length === 0) {
     return;
   }
   await Promise.allSettled(
-    mappings.map((mapping) =>
-      CallerIdBridge.deleteFollowUpCalendarEvent(mapping.calendarEventId)
+    noteIds.map((noteId) =>
+      enqueueFollowUpAlarmTask(noteId, () =>
+        CallerIdBridge.cancelFollowUpAlarm(noteId)
+      )
     )
   );
-  await calendarRepo.deleteMappingsByNoteIds(mappings.map((m) => m.noteId));
-}
-
-async function syncNoteCalendarState(params: {
-  noteId: string;
-  userId: string;
-  contactId: string | null;
-  prevFollowUpAt?: string | null;
-  nextFollowUpAt?: string | null;
-  syncToCalendar?: boolean;
-}): Promise<CalendarSyncOutcome> {
-  const existingMapping = await calendarRepo.getMappingByNoteId(params.noteId);
-  const nextFollowUpAt = params.nextFollowUpAt ?? null;
-  const shouldSync = Boolean(nextFollowUpAt && params.syncToCalendar);
-
-  if (!shouldSync) {
-    if (existingMapping) {
-      await cleanupCalendarMappings([existingMapping]);
-    }
-    return NOOP_CALENDAR_OUTCOME;
-  }
-
-  // If only note text changed while follow-up timestamp is unchanged and already mapped, avoid duplicate/unnecessary Calendar writes.
-  if (
-    existingMapping &&
-    params.prevFollowUpAt === nextFollowUpAt &&
-    existingMapping.syncedFollowUpAt === nextFollowUpAt
-  ) {
-    return { ok: true, synced: true };
-  }
-
-  const startAtMs = new Date(nextFollowUpAt as string).getTime();
-  if (Number.isNaN(startAtMs) || startAtMs <= 0) {
-    return {
-      ok: false,
-      synced: Boolean(existingMapping),
-      message: 'Follow-up saved, but calendar sync skipped due to invalid date.',
-    };
-  }
-
-  let hasPermission = await CallerIdBridge.checkCalendarPermission();
-  if (!hasPermission) {
-    const req = await CallerIdBridge.requestCalendarPermissions();
-    hasPermission = req.granted;
-    if (!hasPermission) {
-      return {
-        ok: false,
-        synced: Boolean(existingMapping),
-        permissionDenied: true,
-        canAskAgain: req.canAskAgain,
-        message: 'Follow-up saved. Allow Calendar access to sync to your phone calendar.',
-      };
-    }
-  }
-
-  const res = await CallerIdBridge.upsertFollowUpCalendarEvent({
-    existingCalendarId: existingMapping?.calendarId,
-    existingEventId: existingMapping?.calendarEventId,
-    startAtMs,
-  });
-
-  if (!res.ok || !res.eventId) {
-    return {
-      ok: false,
-      synced: Boolean(existingMapping),
-      message: res.message || 'Follow-up saved, but phone calendar sync failed.',
-    };
-  }
-
-  await calendarRepo.upsertMapping({
-    noteId: params.noteId,
-    userId: params.userId,
-    contactId: params.contactId,
-    calendarId: res.calendarId,
-    calendarEventId: res.eventId,
-    syncedFollowUpAt: nextFollowUpAt as string,
-  });
-
-  return { ok: true, synced: true };
 }
 
 export type ContactFilter = 'All' | 'Missed';
@@ -136,7 +129,6 @@ interface ContactStoreState {
   callLogsByContact: Record<string, CallLogEntry[]>;
   notesByContact: Record<string, CallLogNote[]>;
   standaloneNotes: CallLogNote[];
-  calendarSyncedNoteIds: string[];
   searchQuery: string;
   activeFilter: ContactFilter;
   isHydrating: boolean;
@@ -163,29 +155,25 @@ interface ContactStoreState {
     contactId: string,
     logId: string | null,
     noteText: string,
-    followUpAt?: string | null,
-    syncToCalendar?: boolean
-  ) => Promise<CalendarSyncOutcome>;
+    followUpAt?: string | null
+  ) => Promise<void>;
   addManualNoteEntry: (
     contactId: string,
     noteText: string,
-    followUpAt?: string | null,
-    syncToCalendar?: boolean
-  ) => Promise<CalendarSyncOutcome>;
+    followUpAt?: string | null
+  ) => Promise<void>;
   addStandaloneFollowUp: (
     noteText: string,
-    followUpAt: string,
-    syncToCalendar?: boolean
-  ) => Promise<CalendarSyncOutcome>;
+    followUpAt: string
+  ) => Promise<void>;
   updateCallNote: (
     contactId: string | null,
     logId: string | null,
     noteId: string,
     noteText: string,
     followUpAt?: string | null,
-    followUpStatus?: FollowUpStatus | null,
-    syncToCalendar?: boolean
-  ) => Promise<CalendarSyncOutcome>;
+    followUpStatus?: FollowUpStatus | null
+  ) => Promise<void>;
   deleteCallNote: (
     contactId: string | null,
     logId: string | null,
@@ -195,7 +183,6 @@ interface ContactStoreState {
   markFollowUpDone: (noteId: string) => Promise<void>;
   markFollowUpsDone: (noteIds: string[]) => Promise<void>;
   clearCompletedFollowUps: () => Promise<number>;
-  toggleFollowUpCalendarSync: (noteId: string) => Promise<CalendarSyncOutcome>;
 }
 
 function getCurrentUserId(): string {
@@ -208,7 +195,6 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
   callLogsByContact: {},
   notesByContact: {},
   standaloneNotes: [],
-  calendarSyncedNoteIds: [],
   searchQuery: '',
   activeFilter: 'All',
   isHydrating: false,
@@ -243,7 +229,6 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
         callLogsByContact: {},
         notesByContact: {},
         standaloneNotes: [],
-        calendarSyncedNoteIds: [],
         pendingSyncCount: 0,
         isHydrating: false,
       });
@@ -258,14 +243,12 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
         callLogsByContact,
         notesSnapshot,
         pendingSyncCount,
-        calendarMappings,
       ] = await Promise.all([
         contactRepo.getActiveContacts(userId),
         contactRepo.getSoftDeletedContacts(userId),
         callLogRepo.getActiveCallLogsByContactMap(userId),
         noteRepo.getActiveNotesSnapshot(userId),
         getPendingOutboxCount(),
-        calendarRepo.getAllMappings(userId),
       ]);
 
       if (getCurrentUserId() !== userId) {
@@ -274,41 +257,69 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
       }
 
       const { notesByContact, standaloneNotes } = notesSnapshot;
-      const activeNotesById = new Map<string, CallLogNote>();
-      const activeContactIds = new Set(contacts.map((c) => c.id));
+      const activeContactNameById = new Map<string, string>();
+      for (const contact of contacts) {
+        activeContactNameById.set(
+          contact.id,
+          mergeContactWithOwnerProfile(contact).name
+        );
+      }
+
+      const nowMs = Date.now();
+      const alarmsToSchedule: Array<{
+        noteId: string;
+        contactName: string;
+        noteText: string;
+        followUpAt: string;
+      }> = [];
+      const alarmsToCancel: string[] = [];
 
       for (const [contactId, notes] of Object.entries(notesByContact)) {
-        if (!activeContactIds.has(contactId)) {
-          continue;
-        }
+        const contactName = activeContactNameById.get(contactId);
+        const isActiveContact = contactName !== undefined;
         for (const note of notes) {
-          if (note.deletedAt === null) {
-            activeNotesById.set(note.id, note);
+          const followUpMs = note.followUpAt
+            ? new Date(note.followUpAt).getTime()
+            : Number.NaN;
+          if (
+            isActiveContact &&
+            note.deletedAt === null &&
+            note.followUpStatus === 'PENDING' &&
+            note.followUpAt &&
+            Number.isFinite(followUpMs) &&
+            followUpMs > nowMs
+          ) {
+            alarmsToSchedule.push({
+              noteId: note.id,
+              contactName,
+              noteText: note.text,
+              followUpAt: note.followUpAt,
+            });
+          } else if (note.followUpAt) {
+            alarmsToCancel.push(note.id);
           }
         }
       }
+
       for (const note of standaloneNotes) {
-        if (note.deletedAt === null) {
-          activeNotesById.set(note.id, note);
-        }
-      }
-
-      const staleMappings: FollowUpCalendarMapping[] = [];
-      const activeSyncedIds: string[] = [];
-      const changedMappings: Array<{
-        mapping: FollowUpCalendarMapping;
-        nextFollowUpAt: string;
-      }> = [];
-
-      for (const mapping of calendarMappings) {
-        const note = activeNotesById.get(mapping.noteId);
-        if (!note || !note.followUpAt || note.followUpStatus !== 'PENDING') {
-          staleMappings.push(mapping);
-          continue;
-        }
-        activeSyncedIds.push(mapping.noteId);
-        if (mapping.syncedFollowUpAt !== note.followUpAt) {
-          changedMappings.push({ mapping, nextFollowUpAt: note.followUpAt });
+        const followUpMs = note.followUpAt
+          ? new Date(note.followUpAt).getTime()
+          : Number.NaN;
+        if (
+          note.deletedAt === null &&
+          note.followUpStatus === 'PENDING' &&
+          note.followUpAt &&
+          Number.isFinite(followUpMs) &&
+          followUpMs > nowMs
+        ) {
+          alarmsToSchedule.push({
+            noteId: note.id,
+            contactName: '',
+            noteText: note.text,
+            followUpAt: note.followUpAt,
+          });
+        } else if (note.followUpAt) {
+          alarmsToCancel.push(note.id);
         }
       }
 
@@ -318,44 +329,28 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
         callLogsByContact,
         notesByContact,
         standaloneNotes,
-        calendarSyncedNoteIds: activeSyncedIds,
         pendingSyncCount,
         isHydrating: false,
       });
 
       void CallerIdBridge.syncDirectory();
 
-      if (staleMappings.length > 0) {
-        void cleanupCalendarMappings(staleMappings);
+      if (alarmsToCancel.length > 0) {
+        void cancelFollowUpAlarms(alarmsToCancel);
       }
-      if (changedMappings.length > 0) {
-        void (async () => {
-          const hasPerm = await CallerIdBridge.checkCalendarPermission();
-          if (!hasPerm) {
-            return;
-          }
-          for (const item of changedMappings) {
-            const startAtMs = new Date(item.nextFollowUpAt).getTime();
-            if (Number.isNaN(startAtMs) || startAtMs <= 0) {
-              continue;
-            }
-            const res = await CallerIdBridge.upsertFollowUpCalendarEvent({
-              existingCalendarId: item.mapping.calendarId,
-              existingEventId: item.mapping.calendarEventId,
-              startAtMs,
-            });
-            if (res.ok && res.eventId) {
-              await calendarRepo.upsertMapping({
-                noteId: item.mapping.noteId,
-                userId,
-                contactId: item.mapping.contactId,
-                calendarId: res.calendarId,
-                calendarEventId: res.eventId,
-                syncedFollowUpAt: item.nextFollowUpAt,
-              });
-            }
-          }
-        })();
+      if (alarmsToSchedule.length > 0) {
+        void Promise.allSettled(
+          alarmsToSchedule.map((item) =>
+            syncNoteFollowUpAlarm({
+              noteId: item.noteId,
+              contactName: item.contactName,
+              noteText: item.noteText,
+              followUpAt: item.followUpAt,
+              followUpStatus: 'PENDING',
+              deletedAt: null,
+            })
+          )
+        );
       }
     } catch {
       set({ isHydrating: false });
@@ -380,7 +375,6 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
       callLogsByContact: {},
       notesByContact: {},
       standaloneNotes: [],
-      calendarSyncedNoteIds: [],
       searchQuery: '',
       activeFilter: 'All',
       isHydrating: false,
@@ -402,6 +396,9 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
   },
 
   updateContact: async (contactId, input) => {
+    const prevContactName = normalizeResolvedContactName(
+      resolveContactNameFromList(get().contacts, contactId)
+    );
     const updatedContact = await contactRepo.updateContactLocally(contactId, input);
     if (!updatedContact) {
       return undefined;
@@ -409,6 +406,36 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
 
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
+
+    const nextContactName = normalizeResolvedContactName(
+      resolveContactNameFromList(get().contacts, contactId) ||
+        mergeContactWithOwnerProfile(updatedContact).name
+    );
+    if (prevContactName !== nextContactName) {
+      const contactNotes = get().notesByContact[contactId] ?? [];
+      const futurePendingNotes = contactNotes.filter(
+        (n) =>
+          n.deletedAt === null &&
+          n.followUpStatus === 'PENDING' &&
+          Boolean(n.followUpAt) &&
+          new Date(n.followUpAt as string).getTime() > Date.now()
+      );
+      if (futurePendingNotes.length > 0) {
+        void Promise.allSettled(
+          futurePendingNotes.map((note) =>
+            syncNoteFollowUpAlarm({
+              noteId: note.id,
+              contactName: nextContactName,
+              noteText: note.text,
+              followUpAt: note.followUpAt,
+              followUpStatus: note.followUpStatus,
+              deletedAt: note.deletedAt,
+            })
+          )
+        );
+      }
+    }
+
     return updatedContact;
   },
 
@@ -416,9 +443,11 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     if (contactIds.length === 0) {
       return;
     }
-    const mappings = await calendarRepo.getMappingsByContactIds(contactIds);
+    const noteIdsToCancel = contactIds.flatMap((id) =>
+      (get().notesByContact[id] ?? []).map((note) => note.id)
+    );
     await contactRepo.softDeleteContactsLocally(contactIds);
-    await cleanupCalendarMappings(mappings);
+    await cancelFollowUpAlarms(noteIdsToCancel);
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
   },
@@ -436,9 +465,11 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     if (contactIds.length === 0) {
       return;
     }
-    const mappings = await calendarRepo.getMappingsByContactIds(contactIds);
+    const noteIdsToCancel = contactIds.flatMap((id) =>
+      (get().notesByContact[id] ?? []).map((note) => note.id)
+    );
     await contactRepo.permanentlyDeleteContactsLocally(contactIds);
-    await cleanupCalendarMappings(mappings);
+    await cancelFollowUpAlarms(noteIdsToCancel);
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
   },
@@ -471,9 +502,11 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
   },
 
   clearContactCallLogs: async (contactId) => {
-    const mappings = await calendarRepo.getMappingsByContactIds([contactId]);
+    const noteIdsToCancel = (get().notesByContact[contactId] ?? []).map(
+      (note) => note.id
+    );
     const deletedCount = await callLogRepo.softDeleteContactCallLogsLocally(contactId);
-    await cleanupCalendarMappings(mappings);
+    await cancelFollowUpAlarms(noteIdsToCancel);
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
     return deletedCount;
@@ -485,16 +518,10 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     void SyncManager.syncNow();
   },
 
-  addCallNote: async (
-    contactId,
-    logId,
-    noteText,
-    followUpAt = null,
-    syncToCalendar = false
-  ) => {
+  addCallNote: async (contactId, logId, noteText, followUpAt = null) => {
     const trimmed = noteText.trim();
     if (!trimmed) {
-      return NOOP_CALENDAR_OUTCOME;
+      return;
     }
 
     const userId = getCurrentUserId();
@@ -506,30 +533,26 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
       followUpAt,
     });
 
-    const calendarOutcome = createdNote
-      ? await syncNoteCalendarState({
-          noteId: createdNote.id,
-          userId,
-          contactId,
-          nextFollowUpAt: followUpAt,
-          syncToCalendar,
-        })
-      : NOOP_CALENDAR_OUTCOME;
+    if (createdNote && followUpAt) {
+      const contactName = resolveContactNameFromList(get().contacts, contactId);
+      await syncNoteFollowUpAlarm({
+        noteId: createdNote.id,
+        contactName,
+        noteText: trimmed,
+        followUpAt,
+        followUpStatus: 'PENDING',
+        deletedAt: null,
+      });
+    }
 
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
-    return calendarOutcome;
   },
 
-  addManualNoteEntry: async (
-    contactId,
-    noteText,
-    followUpAt = null,
-    syncToCalendar = false
-  ) => {
+  addManualNoteEntry: async (contactId, noteText, followUpAt = null) => {
     const trimmed = noteText.trim();
     if (!trimmed) {
-      return NOOP_CALENDAR_OUTCOME;
+      return;
     }
 
     const userId = getCurrentUserId();
@@ -550,29 +573,26 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
       followUpAt,
     });
 
-    const calendarOutcome = createdNote
-      ? await syncNoteCalendarState({
-          noteId: createdNote.id,
-          userId,
-          contactId,
-          nextFollowUpAt: followUpAt,
-          syncToCalendar,
-        })
-      : NOOP_CALENDAR_OUTCOME;
+    if (createdNote && followUpAt) {
+      const contactName = resolveContactNameFromList(get().contacts, contactId);
+      await syncNoteFollowUpAlarm({
+        noteId: createdNote.id,
+        contactName,
+        noteText: trimmed,
+        followUpAt,
+        followUpStatus: 'PENDING',
+        deletedAt: null,
+      });
+    }
 
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
-    return calendarOutcome;
   },
 
-  addStandaloneFollowUp: async (
-    noteText,
-    followUpAt,
-    syncToCalendar = false
-  ) => {
+  addStandaloneFollowUp: async (noteText, followUpAt) => {
     const trimmed = noteText.trim();
     if (!trimmed || !followUpAt) {
-      return NOOP_CALENDAR_OUTCOME;
+      return;
     }
 
     const userId = getCurrentUserId();
@@ -584,19 +604,19 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
       followUpAt,
     });
 
-    const calendarOutcome = createdNote
-      ? await syncNoteCalendarState({
-          noteId: createdNote.id,
-          userId,
-          contactId: null,
-          nextFollowUpAt: followUpAt,
-          syncToCalendar,
-        })
-      : NOOP_CALENDAR_OUTCOME;
+    if (createdNote) {
+      await syncNoteFollowUpAlarm({
+        noteId: createdNote.id,
+        contactName: null,
+        noteText: trimmed,
+        followUpAt,
+        followUpStatus: 'PENDING',
+        deletedAt: null,
+      });
+    }
 
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
-    return calendarOutcome;
   },
 
   updateCallNote: async (
@@ -605,12 +625,11 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     noteId,
     noteText,
     followUpAt,
-    followUpStatus,
-    syncToCalendar = false
+    followUpStatus
   ) => {
     const trimmed = noteText.trim();
     if (!trimmed) {
-      return NOOP_CALENDAR_OUTCOME;
+      return;
     }
 
     const existingPool = contactId
@@ -618,6 +637,7 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
       : get().standaloneNotes;
     const existingNote = existingPool.find((n) => n.id === noteId);
     const prevFollowUpAt = existingNote?.followUpAt ?? null;
+    const prevStatus = existingNote?.followUpStatus ?? null;
     const resolvedContactId = existingNote?.contactId ?? contactId ?? null;
 
     await noteRepo.updateNoteLocally(noteId, {
@@ -628,18 +648,28 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
 
     const resolvedFollowUpAt =
       followUpAt === undefined ? prevFollowUpAt : followUpAt;
-    const calendarOutcome = await syncNoteCalendarState({
+    const resolvedStatus: FollowUpStatus | null =
+      followUpStatus !== undefined
+        ? followUpStatus
+        : resolvedFollowUpAt
+          ? (prevStatus ?? 'PENDING')
+          : null;
+    const contactName = resolveContactNameFromList(
+      get().contacts,
+      resolvedContactId
+    );
+
+    await syncNoteFollowUpAlarm({
       noteId,
-      userId: getCurrentUserId(),
-      contactId: resolvedContactId,
-      prevFollowUpAt,
-      nextFollowUpAt: resolvedFollowUpAt,
-      syncToCalendar,
+      contactName,
+      noteText: trimmed,
+      followUpAt: resolvedFollowUpAt,
+      followUpStatus: resolvedStatus,
+      deletedAt: null,
     });
 
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
-    return calendarOutcome;
   },
 
   deleteCallNote: async (_contactId, _logId, noteId) => {
@@ -650,12 +680,8 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     if (noteIds.length === 0) {
       return;
     }
-    const userId = getCurrentUserId();
-    const allMappings = await calendarRepo.getAllMappings(userId);
-    const idSet = new Set(noteIds);
-    const mappingsToDelete = allMappings.filter((m) => idSet.has(m.noteId));
     await noteRepo.softDeleteNotesLocally(noteIds);
-    await cleanupCalendarMappings(mappingsToDelete);
+    await cancelFollowUpAlarms(noteIds);
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
   },
@@ -668,12 +694,8 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     if (noteIds.length === 0) {
       return;
     }
-    const userId = getCurrentUserId();
-    const allMappings = await calendarRepo.getAllMappings(userId);
-    const idSet = new Set(noteIds);
-    const mappingsToDelete = allMappings.filter((m) => idSet.has(m.noteId));
     await noteRepo.markFollowUpsDoneLocally(noteIds);
-    await cleanupCalendarMappings(mappingsToDelete);
+    await cancelFollowUpAlarms(noteIds);
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
   },
@@ -682,67 +704,10 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     const userId = getCurrentUserId();
     const clearedIds = await noteRepo.clearCompletedFollowUpsLocally(userId);
     if (clearedIds.length > 0) {
-      const allMappings = await calendarRepo.getAllMappings(userId);
-      const clearedIdSet = new Set(clearedIds);
-      const mappingsToDelete = allMappings.filter((m) =>
-        clearedIdSet.has(m.noteId)
-      );
-      await cleanupCalendarMappings(mappingsToDelete);
+      await cancelFollowUpAlarms(clearedIds);
     }
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
     return clearedIds.length;
-  },
-
-  toggleFollowUpCalendarSync: async (noteId) => {
-    const userId = getCurrentUserId();
-    let targetNote: CallLogNote | undefined;
-    let targetContactId: string | null = null;
-
-    for (const [cId, notes] of Object.entries(get().notesByContact)) {
-      targetNote = notes.find((n) => n.id === noteId && n.deletedAt === null);
-      if (targetNote) {
-        targetContactId = targetNote.contactId ?? cId;
-        break;
-      }
-    }
-    if (!targetNote) {
-      targetNote = get().standaloneNotes.find(
-        (n) => n.id === noteId && n.deletedAt === null
-      );
-      if (targetNote) {
-        targetContactId = null;
-      }
-    }
-
-    if (
-      !targetNote ||
-      !targetNote.followUpAt ||
-      targetNote.followUpStatus !== 'PENDING'
-    ) {
-      const existingMapping = await calendarRepo.getMappingByNoteId(noteId);
-      if (existingMapping) {
-        await cleanupCalendarMappings([existingMapping]);
-        await get().hydrateFromDatabase();
-      }
-      return NOOP_CALENDAR_OUTCOME;
-    }
-
-    const existingMapping = await calendarRepo.getMappingByNoteId(noteId);
-    if (existingMapping) {
-      await cleanupCalendarMappings([existingMapping]);
-      await get().hydrateFromDatabase();
-      return { ok: true, synced: false };
-    }
-
-    const outcome = await syncNoteCalendarState({
-      noteId: targetNote.id,
-      userId,
-      contactId: targetContactId,
-      nextFollowUpAt: targetNote.followUpAt,
-      syncToCalendar: true,
-    });
-    await get().hydrateFromDatabase();
-    return outcome;
   },
 }));

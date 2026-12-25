@@ -13,10 +13,7 @@ import {
 import { useAuthStore } from '../store/useAuthStore';
 import { type ContactFilter, useVendorStore } from '../store/useVendorStore';
 import { SyncManager } from '../sync/SyncManager';
-import {
-  openDevicePermissionSettings,
-  routeNextCallerIdPermission,
-} from '../utils/callerIdPermissions';
+import { routeNextCallerIdPermission } from '../utils/callerIdPermissions';
 import { mergeContactWithOwnerProfile } from '../utils/contactMerge';
 import {
   getActiveFollowUpSectionKey,
@@ -41,7 +38,6 @@ export interface FollowUpNoteDialogState {
   isStandalone: boolean;
   initialText: string;
   initialFollowUpAt: string | null;
-  initialSyncToCalendar: boolean;
 }
 
 const DATE_GROUP_ORDER: readonly DateGroup[] = ['TODAY', 'YESTERDAY', 'EARLIER'];
@@ -76,7 +72,6 @@ export interface HomeControllerResult {
   recentsRows: HomeListRow[];
   contactsRows: HomeListRow[];
   followUpRows: HomeListRow[];
-  calendarSyncedNoteIds: string[];
   activeFollowUpCount: number;
   pastFollowUpCount: number;
   isSelectionMode: boolean;
@@ -102,7 +97,6 @@ export interface HomeControllerResult {
   handleAllowCallerId: () => Promise<void>;
   handleClearAllCallLogs: () => void;
   handleMarkFollowUpDone: (noteId: string) => Promise<void>;
-  handleToggleFollowUpCalendar: (item: FollowUpItem) => Promise<void>;
   handleClearPastFollowUps: () => void;
   handleCallFollowUp: (item: FollowUpItem) => Promise<void>;
   openAddStandaloneFollowUp: () => void;
@@ -110,8 +104,7 @@ export interface HomeControllerResult {
   closeFollowUpDialog: () => void;
   handleSaveFollowUpNote: (
     text: string,
-    followUpAt: string | null,
-    syncToCalendar: boolean
+    followUpAt: string | null
   ) => Promise<void>;
   enterSelectionMode: (contactId: string) => void;
   toggleContactSelection: (contactId: string) => void;
@@ -136,9 +129,6 @@ export function useHomeController(): HomeControllerResult {
   const callLogsByContact = useVendorStore((state) => state.callLogsByContact);
   const notesByContact = useVendorStore((state) => state.notesByContact);
   const standaloneNotes = useVendorStore((state) => state.standaloneNotes);
-  const calendarSyncedNoteIds = useVendorStore(
-    (state) => state.calendarSyncedNoteIds
-  );
   const searchQuery = useVendorStore((state) => state.searchQuery);
   const activeFilter = useVendorStore((state) => state.activeFilter);
   const isSyncing = useVendorStore((state) => state.isSyncing);
@@ -157,9 +147,6 @@ export function useHomeController(): HomeControllerResult {
   const markFollowUpsDone = useVendorStore((state) => state.markFollowUpsDone);
   const clearCompletedFollowUps = useVendorStore(
     (state) => state.clearCompletedFollowUps
-  );
-  const toggleFollowUpCalendarSync = useVendorStore(
-    (state) => state.toggleFollowUpCalendarSync
   );
   const refreshFromBackend = useVendorStore((state) => state.refreshFromBackend);
 
@@ -568,36 +555,27 @@ export function useHomeController(): HomeControllerResult {
       isStandalone: true,
       initialText: '',
       initialFollowUpAt: null,
-      initialSyncToCalendar: false,
     });
   }, []);
 
-  const openEditFollowUp = useCallback(
-    (item: FollowUpItem) => {
-      setFollowUpDialogState({
-        visible: true,
-        mode: 'edit',
-        noteId: item.noteId,
-        contactId: item.contactId,
-        isStandalone: item.isStandalone || !item.contactId,
-        initialText: item.text,
-        initialFollowUpAt: item.followUpAt,
-        initialSyncToCalendar: calendarSyncedNoteIds.includes(item.noteId),
-      });
-    },
-    [calendarSyncedNoteIds]
-  );
+  const openEditFollowUp = useCallback((item: FollowUpItem) => {
+    setFollowUpDialogState({
+      visible: true,
+      mode: 'edit',
+      noteId: item.noteId,
+      contactId: item.contactId,
+      isStandalone: item.isStandalone || !item.contactId,
+      initialText: item.text,
+      initialFollowUpAt: item.followUpAt,
+    });
+  }, []);
 
   const closeFollowUpDialog = useCallback(() => {
     setFollowUpDialogState(null);
   }, []);
 
   const handleSaveFollowUpNote = useCallback(
-    async (
-      text: string,
-      followUpAt: string | null,
-      syncToCalendar: boolean
-    ) => {
+    async (text: string, followUpAt: string | null) => {
       if (!followUpDialogState || text.trim().length === 0) {
         return;
       }
@@ -609,34 +587,25 @@ export function useHomeController(): HomeControllerResult {
           if (!followUpAt) {
             return;
           }
-          const outcome = await addStandaloneFollowUp(
-            text,
-            followUpAt,
-            syncToCalendar
-          );
-          if (!outcome.ok && outcome.message) {
-            showToast(outcome.message);
-          } else {
-            showToast('Follow-up saved');
-          }
+          await addStandaloneFollowUp(text, followUpAt);
+          showToast('Follow-up saved');
           return;
         }
 
         if (activeDialog.noteId) {
-          const outcome = await updateCallNote(
+          await updateCallNote(
             activeDialog.contactId,
             null,
             activeDialog.noteId,
             text,
             followUpAt,
-            undefined,
-            syncToCalendar
+            undefined
           );
-          if (!outcome.ok && outcome.message) {
-            showToast(outcome.message);
-          } else {
-            showToast(followUpAt ? 'Follow-up saved' : 'Follow-up removed from active list');
-          }
+          showToast(
+            followUpAt
+              ? 'Follow-up saved'
+              : 'Follow-up removed from active list'
+          );
         }
       } catch {
         showToast('Unable to save follow-up');
@@ -776,7 +745,7 @@ export function useHomeController(): HomeControllerResult {
 
     Alert.alert(
       title,
-      'This will permanently remove the selected follow-ups and any synced calendar reminders.',
+      'This will permanently remove the selected follow-ups and cancel their scheduled reminders.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -866,40 +835,6 @@ export function useHomeController(): HomeControllerResult {
     setCallerIdStatus(updatedStatus);
   }, [callerIdStatus]);
 
-  const handleToggleFollowUpCalendar = useCallback(
-    async (item: FollowUpItem) => {
-      const outcome = await toggleFollowUpCalendarSync(item.noteId);
-      if (outcome.ok) {
-        showToast(
-          outcome.synced
-            ? 'Added to phone calendar'
-            : 'Removed from phone calendar'
-        );
-        return;
-      }
-      if (outcome.permissionDenied && !outcome.canAskAgain) {
-        Alert.alert(
-          'Calendar Permission Needed',
-          'Allow Calendar access in Settings to add this follow-up to your phone calendar.',
-          [
-            { text: 'Not Now', style: 'cancel' },
-            {
-              text: 'Open Settings',
-              onPress: () => {
-                void openDevicePermissionSettings();
-              },
-            },
-          ]
-        );
-        return;
-      }
-      if (outcome.message) {
-        showToast(outcome.message);
-      }
-    },
-    [showToast, toggleFollowUpCalendarSync]
-  );
-
   const handleAddContact = useCallback(
     async (input: CreateContactInput) => {
       const created = await addContact(input);
@@ -921,7 +856,6 @@ export function useHomeController(): HomeControllerResult {
     recentsRows,
     contactsRows,
     followUpRows,
-    calendarSyncedNoteIds,
     activeFollowUpCount: activeFollowUps.length,
     pastFollowUpCount: pastFollowUps.length,
     isSelectionMode,
@@ -947,7 +881,6 @@ export function useHomeController(): HomeControllerResult {
     handleAllowCallerId,
     handleClearAllCallLogs,
     handleMarkFollowUpDone,
-    handleToggleFollowUpCalendar,
     handleClearPastFollowUps,
     handleCallFollowUp,
     openAddStandaloneFollowUp,

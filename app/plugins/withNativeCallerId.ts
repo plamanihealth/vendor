@@ -1690,6 +1690,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.BaseActivityEventListener
@@ -1699,6 +1700,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
+import ${packageName}.followup.FollowUpAlarmScheduler
 
 class CallerIdModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -1716,7 +1718,7 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
         private const val REQ_OVERLAY_PERMISSION = 4102
         private const val REQ_PHONE_PERMISSIONS = 4104
         private const val REQ_RUNTIME_PERMISSIONS = 4105
-        private const val REQ_CALENDAR_PERMISSIONS = 4107
+        private const val REQ_NOTIFICATION_PERMISSION = 4108
     }
 
     private var rolePromise: Promise? = null
@@ -1991,6 +1993,7 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun clearDirectory(promise: Promise) {
         CallerIdOverlayManager.dismissOverlay(reactApplicationContext)
+        FollowUpAlarmScheduler.cancelAll(reactApplicationContext)
         reactApplicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
@@ -2045,357 +2048,555 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
         promise.resolve(started)
     }
 
-    @ReactMethod
-    fun checkCalendarPermission(promise: Promise) {
-        promise.resolve(FollowUpCalendarManager.hasCalendarPermission(reactApplicationContext))
+    private fun isNotificationsPermissionGranted(): Boolean {
+        if (!NotificationManagerCompat.from(reactApplicationContext).areNotificationsEnabled()) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return hasPermission(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return true
     }
 
     @ReactMethod
-    fun requestCalendarPermissions(promise: Promise) {
-        val calendarPermissions = arrayOf(
-            Manifest.permission.READ_CALENDAR,
-            Manifest.permission.WRITE_CALENDAR
-        )
-        if (calendarPermissions.all { hasPermission(it) }) {
-            val result = Arguments.createMap().apply {
-                putBoolean("granted", true)
-                putBoolean("canAskAgain", true)
-            }
-            promise.resolve(result)
+    fun hasNotificationPermission(promise: Promise) {
+        promise.resolve(isNotificationsPermissionGranted())
+    }
+
+    @ReactMethod
+    fun requestNotificationPermission(promise: Promise) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            promise.resolve(isNotificationsPermissionGranted())
+            return
+        }
+        if (hasPermission(Manifest.permission.POST_NOTIFICATIONS)) {
+            promise.resolve(
+                NotificationManagerCompat.from(reactApplicationContext).areNotificationsEnabled()
+            )
             return
         }
         if (reactApplicationContext.currentActivity == null) {
-            val result = Arguments.createMap().apply {
-                putBoolean("granted", false)
-                putBoolean("canAskAgain", true)
-            }
-            promise.resolve(result)
+            promise.resolve(false)
             return
         }
+        val perms = arrayOf(Manifest.permission.POST_NOTIFICATIONS)
         requestPermissionsUnified(
-            permissions = calendarPermissions,
-            requestCode = REQ_CALENDAR_PERMISSIONS,
-            requiredPermissions = calendarPermissions
-        ) { granted, canAskAgain ->
-            val result = Arguments.createMap().apply {
-                putBoolean("granted", granted)
-                putBoolean("canAskAgain", canAskAgain)
-            }
-            promise.resolve(result)
+            permissions = perms,
+            requestCode = REQ_NOTIFICATION_PERMISSION,
+            requiredPermissions = perms
+        ) { granted, _ ->
+            promise.resolve(
+                granted &&
+                    NotificationManagerCompat.from(reactApplicationContext).areNotificationsEnabled()
+            )
         }
     }
 
     @ReactMethod
-    fun upsertFollowUpCalendarEvent(
-        existingCalendarId: String,
-        existingEventId: String,
-        startAtMs: Double,
+    fun canScheduleExactAlarms(promise: Promise) {
+        promise.resolve(FollowUpAlarmScheduler.canScheduleExactAlarms(reactApplicationContext))
+    }
+
+    @ReactMethod
+    fun openExactAlarmSettings(promise: Promise) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val exactIntent = Intent(
+                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                Uri.parse("package:${'$'}{reactApplicationContext.packageName}")
+            )
+            tryStartFirstAvailable(listOf(exactIntent, buildAppDetailsIntent()))
+        }
+        promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun scheduleFollowUpAlarm(
+        noteId: String?,
+        title: String?,
+        body: String?,
+        triggerAtMs: Double,
         promise: Promise
     ) {
         CallerIdOverlayManager.ioExecutor.execute {
-            val syncResult = FollowUpCalendarManager.upsertFollowUpEvent(
+            val safeTriggerAtMs = if (triggerAtMs.isFinite()) triggerAtMs.toLong() else -1L
+            val scheduled = FollowUpAlarmScheduler.schedule(
                 context = reactApplicationContext,
-                existingCalendarId = existingCalendarId,
-                existingEventId = existingEventId,
-                startAtMs = startAtMs.toLong()
+                noteId = noteId.orEmpty(),
+                title = title.orEmpty(),
+                body = body.orEmpty(),
+                triggerAtMs = safeTriggerAtMs
             )
-            val result = Arguments.createMap().apply {
-                putBoolean("ok", syncResult.ok)
-                putString("calendarId", syncResult.calendarId)
-                putString("eventId", syncResult.eventId)
-                putString("errorCode", syncResult.errorCode)
-                putString("message", syncResult.message)
-            }
-            promise.resolve(result)
+            promise.resolve(scheduled)
         }
     }
 
     @ReactMethod
-    fun deleteFollowUpCalendarEvent(existingEventId: String, promise: Promise) {
+    fun cancelFollowUpAlarm(noteId: String?, promise: Promise) {
         CallerIdOverlayManager.ioExecutor.execute {
-            val deleted = FollowUpCalendarManager.deleteFollowUpEvent(
+            val cancelled = FollowUpAlarmScheduler.cancel(
                 context = reactApplicationContext,
-                existingEventId = existingEventId
+                noteId = noteId.orEmpty()
             )
-            promise.resolve(deleted)
+            promise.resolve(cancelled)
         }
     }
 }
 `;
 }
 
-function buildFollowUpCalendarManagerKt(packageName: string): string {
-  return `package ${packageName}.callerid
+function buildFollowUpAlarmSchedulerKt(packageName: string): string {
+  return `package ${packageName}.followup
 
-import android.Manifest
-import android.content.ContentUris
-import android.content.ContentValues
+import android.app.AlarmManager
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
-import android.content.pm.PackageManager
-import android.provider.CalendarContract
-import androidx.core.content.ContextCompat
-import java.util.TimeZone
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import ${packageName}.MainActivity
+import org.json.JSONObject
 
-data class CalendarSyncResult(
-    val ok: Boolean,
-    val calendarId: String = "",
-    val eventId: String = "",
-    val errorCode: String = "",
-    val message: String = "",
-)
+object FollowUpAlarmScheduler {
 
-object FollowUpCalendarManager {
+    private const val PREFS_NAME = "plamani_followup_alarms_prefs"
+    private const val KEY_ALARMS = "scheduled_alarms"
+    private const val DEFAULT_TITLE = "Follow-up Reminder"
+    private const val DEFAULT_BODY = "You have a scheduled follow-up in Plamani."
 
-    private const val EVENT_TITLE = "Follow-up Pending • Plamani"
-    private const val EVENT_DESCRIPTION = "You have a follow-up pending. Please check Plamani."
-    private const val EVENT_DURATION_MS = 15L * 60L * 1000L
+    const val ACTION_TRIGGER_FOLLOWUP = "${packageName}.followup.ACTION_TRIGGER_FOLLOWUP"
+    const val ACTION_OPEN_FOLLOWUP = "${packageName}.followup.ACTION_OPEN_FOLLOWUP"
+    const val EXTRA_NOTE_ID = "noteId"
+    const val EXTRA_TITLE = "title"
+    const val EXTRA_BODY = "body"
+    const val EXTRA_TRIGGER_AT_MS = "triggerAtMs"
+    const val NOTIFICATION_ID = 5101
 
-    fun hasCalendarPermission(context: Context): Boolean {
-        val appContext = context.applicationContext
-        return ContextCompat.checkSelfPermission(
-            appContext,
-            Manifest.permission.READ_CALENDAR
-        ) == PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.WRITE_CALENDAR
-            ) == PackageManager.PERMISSION_GRANTED
-    }
+    private val lock = Any()
 
-    private fun findBestWritableCalendarId(context: Context): Long? {
-        val appContext = context.applicationContext
-        val projection = arrayOf(
-            CalendarContract.Calendars._ID,
-            CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
-            CalendarContract.Calendars.IS_PRIMARY,
-            CalendarContract.Calendars.ACCOUNT_TYPE,
-            CalendarContract.Calendars.VISIBLE,
-            CalendarContract.Calendars.SYNC_EVENTS
-        )
+    data class StoredAlarm(
+        val noteId: String,
+        val title: String,
+        val body: String,
+        val triggerAtMs: Long,
+    )
 
-        var bestId: Long? = null
-        var bestScore = Int.MIN_VALUE
+    fun notificationTag(noteId: String): String = "followup:${'$'}noteId"
 
-        try {
-            appContext.contentResolver.query(
-                CalendarContract.Calendars.CONTENT_URI,
-                projection,
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(CalendarContract.Calendars._ID)
-                val accessIdx = cursor.getColumnIndex(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL)
-                val primaryIdx = cursor.getColumnIndex(CalendarContract.Calendars.IS_PRIMARY)
-                val accountTypeIdx = cursor.getColumnIndex(CalendarContract.Calendars.ACCOUNT_TYPE)
-                val visibleIdx = cursor.getColumnIndex(CalendarContract.Calendars.VISIBLE)
-                val syncIdx = cursor.getColumnIndex(CalendarContract.Calendars.SYNC_EVENTS)
-
-                while (cursor.moveToNext()) {
-                    if (idIdx < 0 || accessIdx < 0) {
-                        continue
-                    }
-                    val calId = cursor.getLong(idIdx)
-                    val accessLevel = cursor.getInt(accessIdx)
-                    if (calId <= 0L || accessLevel < CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR) {
-                        continue
-                    }
-
-                    val isPrimary = if (primaryIdx >= 0) cursor.getInt(primaryIdx) == 1 else false
-                    val accountType = if (accountTypeIdx >= 0) cursor.getString(accountTypeIdx) ?: "" else ""
-                    val isVisible = if (visibleIdx >= 0) cursor.getInt(visibleIdx) == 1 else true
-                    val isSyncing = if (syncIdx >= 0) cursor.getInt(syncIdx) == 1 else false
-
-                    var score = 0
-                    if (accountType == "com.google") score += 100
-                    if (isPrimary) score += 50
-                    if (isVisible) score += 20
-                    if (isSyncing) score += 15
-                    if (accessLevel >= CalendarContract.Calendars.CAL_ACCESS_OWNER) score += 10
-
-                    if (score > bestScore) {
-                        bestScore = score
-                        bestId = calId
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            return null
-        }
-
-        return bestId
-    }
-
-    private fun isEventActive(context: Context, eventId: Long): Boolean {
-        if (eventId <= 0L) {
-            return false
-        }
-        val appContext = context.applicationContext
-        val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
-        val projection = arrayOf(
-            CalendarContract.Events._ID,
-            CalendarContract.Events.DELETED
-        )
-        return try {
-            appContext.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-                if (!cursor.moveToFirst()) {
-                    return@use false
-                }
-                val deletedIdx = cursor.getColumnIndex(CalendarContract.Events.DELETED)
-                val deleted = if (deletedIdx >= 0) cursor.getInt(deletedIdx) else 0
-                deleted != 1
-            } ?: false
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun replaceEventAlertReminder(context: Context, eventId: Long) {
-        val resolver = context.applicationContext.contentResolver
-        try {
-            resolver.delete(
-                CalendarContract.Reminders.CONTENT_URI,
-                "${'$'}{CalendarContract.Reminders.EVENT_ID} = ?",
-                arrayOf(eventId.toString())
-            )
-            val reminderValues = ContentValues().apply {
-                put(CalendarContract.Reminders.EVENT_ID, eventId)
-                put(CalendarContract.Reminders.MINUTES, 0)
-                put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
-            }
-            resolver.insert(CalendarContract.Reminders.CONTENT_URI, reminderValues)
-        } catch (_: Exception) {
-        }
-    }
-
-    fun upsertFollowUpEvent(
-        context: Context,
-        existingCalendarId: String,
-        existingEventId: String,
-        startAtMs: Long,
-    ): CalendarSyncResult {
-        val appContext = context.applicationContext
-        if (!hasCalendarPermission(appContext)) {
-            return CalendarSyncResult(
-                ok = false,
-                errorCode = "PERMISSION_DENIED",
-                message = "Calendar permission is needed to sync follow-up events."
-            )
-        }
-        if (startAtMs <= 0L) {
-            return CalendarSyncResult(
-                ok = false,
-                errorCode = "INVALID_DATE",
-                message = "Please choose a valid follow-up date and time."
-            )
-        }
-
-        val resolver = appContext.contentResolver
-        val parsedEventId = existingEventId.trim().toLongOrNull() ?: -1L
-        val timeZoneId = TimeZone.getDefault().id
-        val endAtMs = startAtMs + EVENT_DURATION_MS
-
-        if (parsedEventId > 0L && isEventActive(appContext, parsedEventId)) {
-            return try {
-                val updateValues = ContentValues().apply {
-                    put(CalendarContract.Events.TITLE, EVENT_TITLE)
-                    put(CalendarContract.Events.DESCRIPTION, EVENT_DESCRIPTION)
-                    put(CalendarContract.Events.DTSTART, startAtMs)
-                    put(CalendarContract.Events.DTEND, endAtMs)
-                    put(CalendarContract.Events.EVENT_TIMEZONE, timeZoneId)
-                    put(CalendarContract.Events.HAS_ALARM, 1)
-                }
-                val eventUri = ContentUris.withAppendedId(
-                    CalendarContract.Events.CONTENT_URI,
-                    parsedEventId
-                )
-                val updatedRows = resolver.update(eventUri, updateValues, null, null)
-                if (updatedRows > 0) {
-                    replaceEventAlertReminder(appContext, parsedEventId)
-                    CalendarSyncResult(
-                        ok = true,
-                        calendarId = existingCalendarId.trim(),
-                        eventId = parsedEventId.toString()
-                    )
-                } else {
-                    insertFreshEvent(appContext, startAtMs, endAtMs, timeZoneId)
-                }
-            } catch (_: Exception) {
-                insertFreshEvent(appContext, startAtMs, endAtMs, timeZoneId)
-            }
-        }
-
-        return insertFreshEvent(appContext, startAtMs, endAtMs, timeZoneId)
-    }
-
-    private fun insertFreshEvent(
-        appContext: Context,
-        startAtMs: Long,
-        endAtMs: Long,
-        timeZoneId: String,
-    ): CalendarSyncResult {
-        val targetCalendarId = findBestWritableCalendarId(appContext)
-            ?: return CalendarSyncResult(
-                ok = false,
-                errorCode = "NO_WRITABLE_CALENDAR",
-                message = "No writable calendar found on this phone. Sign in to Google Calendar or enable a local calendar."
-            )
-
-        return try {
-            val values = ContentValues().apply {
-                put(CalendarContract.Events.CALENDAR_ID, targetCalendarId)
-                put(CalendarContract.Events.TITLE, EVENT_TITLE)
-                put(CalendarContract.Events.DESCRIPTION, EVENT_DESCRIPTION)
-                put(CalendarContract.Events.DTSTART, startAtMs)
-                put(CalendarContract.Events.DTEND, endAtMs)
-                put(CalendarContract.Events.EVENT_TIMEZONE, timeZoneId)
-                put(CalendarContract.Events.HAS_ALARM, 1)
-            }
-            val insertedUri =
-                appContext.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
-            val newEventId = insertedUri?.let { ContentUris.parseId(it) } ?: -1L
-            if (newEventId <= 0L) {
-                return CalendarSyncResult(
-                    ok = false,
-                    errorCode = "INSERT_FAILED",
-                    message = "Unable to add the follow-up event to your Calendar."
-                )
-            }
-            replaceEventAlertReminder(appContext, newEventId)
-            CalendarSyncResult(
-                ok = true,
-                calendarId = targetCalendarId.toString(),
-                eventId = newEventId.toString()
-            )
-        } catch (_: Exception) {
-            CalendarSyncResult(
-                ok = false,
-                errorCode = "INSERT_FAILED",
-                message = "Unable to add the follow-up event to your Calendar."
-            )
-        }
-    }
-
-    fun deleteFollowUpEvent(context: Context, existingEventId: String): Boolean {
-        val eventId = existingEventId.trim().toLongOrNull() ?: return true
-        if (eventId <= 0L) {
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             return true
         }
+        val alarmManager =
+            context.applicationContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                ?: return false
+        return alarmManager.canScheduleExactAlarms()
+    }
+
+    fun createLaunchPendingIntent(context: Context, noteId: String): PendingIntent {
         val appContext = context.applicationContext
-        if (!hasCalendarPermission(appContext)) {
+        val launchIntent = Intent(appContext, MainActivity::class.java).apply {
+            setPackage(appContext.packageName)
+            action = ACTION_OPEN_FOLLOWUP
+            data = Uri.parse("plamani://followup/${'$'}noteId")
+            putExtra(EXTRA_NOTE_ID, noteId)
+            flags =
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        return PendingIntent.getActivity(
+            appContext,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildAlarmPendingIntent(
+        context: Context,
+        noteId: String,
+        title: String,
+        body: String,
+        triggerAtMs: Long,
+        flags: Int,
+    ): PendingIntent? {
+        val appContext = context.applicationContext
+        val intent = Intent(appContext, FollowUpAlarmReceiver::class.java).apply {
+            setPackage(appContext.packageName)
+            action = ACTION_TRIGGER_FOLLOWUP
+            data = Uri.parse("plamani://followup/${'$'}noteId")
+            putExtra(EXTRA_NOTE_ID, noteId)
+            putExtra(EXTRA_TITLE, title)
+            putExtra(EXTRA_BODY, body)
+            putExtra(EXTRA_TRIGGER_AT_MS, triggerAtMs)
+        }
+        return PendingIntent.getBroadcast(appContext, 0, intent, flags)
+    }
+
+    private fun readStoredMap(context: Context): JSONObject {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_ALARMS, null) ?: return JSONObject()
+        return try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+    }
+
+    private fun writeStoredMap(context: Context, map: JSONObject) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_ALARMS, map.toString()).apply()
+    }
+
+    fun getPersistedAlarm(context: Context, noteId: String): StoredAlarm? = synchronized(lock) {
+        val trimmedId = noteId.trim()
+        if (trimmedId.isEmpty()) {
+            return null
+        }
+        val map = readStoredMap(context)
+        val obj = map.optJSONObject(trimmedId) ?: return null
+        val triggerAtMs = obj.optLong("triggerAtMs", -1L)
+        if (triggerAtMs <= 0L) {
+            return null
+        }
+        return StoredAlarm(
+            noteId = trimmedId,
+            title = obj.optString("title", "").ifBlank { DEFAULT_TITLE },
+            body = obj.optString("body", "").ifBlank { DEFAULT_BODY },
+            triggerAtMs = triggerAtMs
+        )
+    }
+
+    fun removePersistedAlarm(context: Context, noteId: String) {
+        synchronized(lock) {
+            val trimmedId = noteId.trim()
+            if (trimmedId.isEmpty()) {
+                return
+            }
+            val map = readStoredMap(context)
+            if (map.has(trimmedId)) {
+                map.remove(trimmedId)
+                writeStoredMap(context, map)
+            }
+        }
+    }
+
+    fun schedule(
+        context: Context,
+        noteId: String,
+        title: String,
+        body: String,
+        triggerAtMs: Long,
+    ): Boolean = synchronized(lock) {
+        val appContext = context.applicationContext
+        val trimmedId = noteId.trim()
+        if (trimmedId.isEmpty()) {
             return false
         }
-        return try {
-            val eventUri = ContentUris.withAppendedId(
-                CalendarContract.Events.CONTENT_URI,
-                eventId
+        if (triggerAtMs <= System.currentTimeMillis()) {
+            cancelLocked(appContext, trimmedId)
+            return false
+        }
+
+        val resolvedTitle = title.trim().ifEmpty { DEFAULT_TITLE }
+        val resolvedBody = body.trim().ifEmpty { DEFAULT_BODY }
+
+        val map = readStoredMap(appContext)
+        val entry = JSONObject().apply {
+            put("noteId", trimmedId)
+            put("title", resolvedTitle)
+            put("body", resolvedBody)
+            put("triggerAtMs", triggerAtMs)
+        }
+        map.put(trimmedId, entry)
+        writeStoredMap(appContext, map)
+
+        return scheduleWithAlarmManager(
+            appContext = appContext,
+            noteId = trimmedId,
+            title = resolvedTitle,
+            body = resolvedBody,
+            triggerAtMs = triggerAtMs
+        )
+    }
+
+    fun cancel(context: Context, noteId: String): Boolean = synchronized(lock) {
+        val trimmedId = noteId.trim()
+        if (trimmedId.isEmpty()) {
+            return false
+        }
+        cancelLocked(context.applicationContext, trimmedId)
+        true
+    }
+
+    fun cancelAll(context: Context) = synchronized(lock) {
+        val appContext = context.applicationContext
+        val map = readStoredMap(appContext)
+        val keys = map.keys()
+        while (keys.hasNext()) {
+            val noteId = keys.next()
+            cancelAlarmManagerOnly(appContext, noteId)
+            cancelNotification(appContext, noteId)
+        }
+        writeStoredMap(appContext, JSONObject())
+    }
+
+    fun rescheduleAll(context: Context) = synchronized(lock) {
+        val appContext = context.applicationContext
+        val nowMs = System.currentTimeMillis()
+        val oldMap = readStoredMap(appContext)
+        val nextMap = JSONObject()
+        val keys = oldMap.keys()
+
+        while (keys.hasNext()) {
+            val noteId = keys.next()
+            val obj = oldMap.optJSONObject(noteId) ?: continue
+            val triggerAtMs = obj.optLong("triggerAtMs", -1L)
+            if (triggerAtMs <= nowMs) {
+                cancelAlarmManagerOnly(appContext, noteId)
+                continue
+            }
+            val title = obj.optString("title", "").ifBlank { DEFAULT_TITLE }
+            val body = obj.optString("body", "").ifBlank { DEFAULT_BODY }
+            nextMap.put(noteId, obj)
+            scheduleWithAlarmManager(
+                appContext = appContext,
+                noteId = noteId,
+                title = title,
+                body = body,
+                triggerAtMs = triggerAtMs
             )
-            // Standard non-syncadapter delete marks the event deleted so synced accounts (e.g. Google Calendar) remove it too.
-            appContext.contentResolver.delete(eventUri, null, null)
+        }
+
+        writeStoredMap(appContext, nextMap)
+    }
+
+    private fun cancelLocked(appContext: Context, noteId: String) {
+        val map = readStoredMap(appContext)
+        if (map.has(noteId)) {
+            map.remove(noteId)
+            writeStoredMap(appContext, map)
+        }
+        cancelAlarmManagerOnly(appContext, noteId)
+        cancelNotification(appContext, noteId)
+    }
+
+    private fun cancelAlarmManagerOnly(appContext: Context, noteId: String) {
+        val alarmManager =
+            appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val existing = buildAlarmPendingIntent(
+            context = appContext,
+            noteId = noteId,
+            title = "",
+            body = "",
+            triggerAtMs = 0L,
+            flags = PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (existing != null) {
+            alarmManager.cancel(existing)
+            existing.cancel()
+        }
+    }
+
+    private fun cancelNotification(appContext: Context, noteId: String) {
+        val nm =
+            appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+        nm.cancel(notificationTag(noteId), NOTIFICATION_ID)
+    }
+
+    private fun scheduleWithAlarmManager(
+        appContext: Context,
+        noteId: String,
+        title: String,
+        body: String,
+        triggerAtMs: Long,
+    ): Boolean {
+        val alarmManager =
+            appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+        val pendingIntent = buildAlarmPendingIntent(
+            context = appContext,
+            noteId = noteId,
+            title = title,
+            body = body,
+            triggerAtMs = triggerAtMs,
+            flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        ) ?: return false
+
+        return if (canScheduleExactAlarms(appContext)) {
+            try {
+                val showIntent = createLaunchPendingIntent(appContext, noteId)
+                val alarmClockInfo = AlarmManager.AlarmClockInfo(triggerAtMs, showIntent)
+                alarmManager.setAlarmClock(alarmClockInfo, pendingIntent)
+                true
+            } catch (_: SecurityException) {
+                scheduleInexactFallback(alarmManager, triggerAtMs, pendingIntent)
+            }
+        } else {
+            scheduleInexactFallback(alarmManager, triggerAtMs, pendingIntent)
+        }
+    }
+
+    private fun scheduleInexactFallback(
+        alarmManager: AlarmManager,
+        triggerAtMs: Long,
+        pendingIntent: PendingIntent,
+    ): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMs,
+                    pendingIntent
+                )
+            } else {
+                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+            }
             true
         } catch (_: Exception) {
             false
         }
+    }
+}
+`;
+}
+
+function buildFollowUpAlarmReceiverKt(packageName: string): string {
+  return `package ${packageName}.followup
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import ${packageName}.R
+
+class FollowUpAlarmReceiver : BroadcastReceiver() {
+
+    companion object {
+        const val CHANNEL_ID = "plamani_followup_alerts_v1"
+        private const val CHANNEL_NAME = "Follow-Up Reminders"
+        private const val DEFAULT_TITLE = "Follow-up Reminder"
+        private const val DEFAULT_BODY = "You have a scheduled follow-up in Plamani."
+    }
+
+    override fun onReceive(context: Context, intent: Intent?) {
+        val appContext = context.applicationContext
+        val noteId =
+            intent?.getStringExtra(FollowUpAlarmScheduler.EXTRA_NOTE_ID)?.trim()
+                ?: intent?.data?.lastPathSegment?.trim()
+                ?: ""
+        if (noteId.isEmpty()) {
+            return
+        }
+
+        val persisted = FollowUpAlarmScheduler.getPersistedAlarm(appContext, noteId)
+        val rawTitle = intent?.getStringExtra(FollowUpAlarmScheduler.EXTRA_TITLE)?.trim().orEmpty()
+        val rawBody = intent?.getStringExtra(FollowUpAlarmScheduler.EXTRA_BODY)?.trim().orEmpty()
+        val title = rawTitle.ifEmpty { persisted?.title ?: DEFAULT_TITLE }
+        val body = rawBody.ifEmpty { persisted?.body ?: DEFAULT_BODY }
+
+        FollowUpAlarmScheduler.removePersistedAlarm(appContext, noteId)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
+        val nm =
+            appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+        ensureNotificationChannel(nm)
+
+        val tapIntent = FollowUpAlarmScheduler.createLaunchPendingIntent(appContext, noteId)
+        val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_caller_id_notification)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(tapIntent)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(appContext).notify(
+                FollowUpAlarmScheduler.notificationTag(noteId),
+                FollowUpAlarmScheduler.NOTIFICATION_ID,
+                notification
+            )
+        } catch (_: SecurityException) {
+            // Guard against concurrent revocation of notification permission.
+        }
+    }
+
+    private fun ensureNotificationChannel(nm: NotificationManager) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return
+        }
+        val existing = nm.getNotificationChannel(CHANNEL_ID)
+        if (existing != null) {
+            return
+        }
+        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            CHANNEL_NAME,
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Alerts when a scheduled business follow-up is due."
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            enableVibration(true)
+            setSound(soundUri, audioAttributes)
+        }
+        nm.createNotificationChannel(channel)
+    }
+}
+`;
+}
+
+function buildFollowUpBootReceiverKt(packageName: string): string {
+  return `package ${packageName}.followup
+
+import android.app.AlarmManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+
+class FollowUpBootReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        val isBootCompleted = action == Intent.ACTION_BOOT_COMPLETED
+        val isExactAlarmChanged =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
+        if (!isBootCompleted && !isExactAlarmChanged) {
+            return
+        }
+        FollowUpAlarmScheduler.rescheduleAll(context.applicationContext)
     }
 }
 `;
@@ -2781,12 +2982,16 @@ const withAndroidCallerId: ConfigPlugin = (config) => {
     );
     AndroidConfig.Permissions.ensurePermission(
       manifest,
-      'android.permission.READ_CALENDAR'
+      'android.permission.RECEIVE_BOOT_COMPLETED'
     );
     AndroidConfig.Permissions.ensurePermission(
       manifest,
-      'android.permission.WRITE_CALENDAR'
+      'android.permission.SCHEDULE_EXACT_ALARM'
     );
+    AndroidConfig.Permissions.removePermissions(manifest, [
+      'android.permission.READ_CALENDAR',
+      'android.permission.WRITE_CALENDAR',
+    ]);
 
     const mainApp = AndroidConfig.Manifest.getMainApplicationOrThrow(manifest);
     const existingServices = mainApp.service ?? [];
@@ -2840,8 +3045,51 @@ const withAndroidCallerId: ConfigPlugin = (config) => {
           },
         ],
       });
-      mainApp.receiver = existingReceivers;
     }
+
+    const followUpAlarmReceiverAdded = existingReceivers.some(
+      (rcv) => rcv.$?.['android:name'] === '.followup.FollowUpAlarmReceiver'
+    );
+    if (!followUpAlarmReceiverAdded) {
+      existingReceivers.push({
+        $: {
+          'android:name': '.followup.FollowUpAlarmReceiver',
+          'android:exported': 'false',
+        },
+      });
+    }
+
+    const followUpBootReceiverAdded = existingReceivers.some(
+      (rcv) => rcv.$?.['android:name'] === '.followup.FollowUpBootReceiver'
+    );
+    if (!followUpBootReceiverAdded) {
+      existingReceivers.push({
+        $: {
+          'android:name': '.followup.FollowUpBootReceiver',
+          'android:enabled': 'true',
+          'android:exported': 'true',
+        },
+        'intent-filter': [
+          {
+            action: [
+              {
+                $: {
+                  'android:name': 'android.intent.action.BOOT_COMPLETED',
+                },
+              },
+              {
+                $: {
+                  'android:name':
+                    'android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED',
+                },
+              },
+            ],
+          },
+        ],
+      });
+    }
+
+    mainApp.receiver = existingReceivers;
 
     return mod;
   });
@@ -2882,7 +3130,9 @@ const withAndroidCallerId: ConfigPlugin = (config) => {
       );
 
       const callerIdDir = path.join(androidMainDir, 'java', packagePath, 'callerid');
+      const followUpDir = path.join(androidMainDir, 'java', packagePath, 'followup');
       fs.mkdirSync(callerIdDir, { recursive: true });
+      fs.mkdirSync(followUpDir, { recursive: true });
       fs.writeFileSync(
         path.join(callerIdDir, 'CallerIdOverlayManager.kt'),
         buildCallerIdOverlayManagerKt(packageName),
@@ -2908,9 +3158,23 @@ const withAndroidCallerId: ConfigPlugin = (config) => {
         buildCallerIdPackageKt(packageName),
         'utf8'
       );
+      const legacyCalendarMgrPath = path.join(callerIdDir, 'FollowUpCalendarManager.kt');
+      if (fs.existsSync(legacyCalendarMgrPath)) {
+        fs.unlinkSync(legacyCalendarMgrPath);
+      }
       fs.writeFileSync(
-        path.join(callerIdDir, 'FollowUpCalendarManager.kt'),
-        buildFollowUpCalendarManagerKt(packageName),
+        path.join(followUpDir, 'FollowUpAlarmScheduler.kt'),
+        buildFollowUpAlarmSchedulerKt(packageName),
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(followUpDir, 'FollowUpAlarmReceiver.kt'),
+        buildFollowUpAlarmReceiverKt(packageName),
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(followUpDir, 'FollowUpBootReceiver.kt'),
+        buildFollowUpBootReceiverKt(packageName),
         'utf8'
       );
 

@@ -2,16 +2,15 @@ import { MaterialIcons } from '@expo/vector-icons';
 import DateTimePicker, {
   type DateTimePickerChangeEvent,
 } from '@react-native-community/datetimepicker';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
+  AppState,
   KeyboardAvoidingView,
-  Linking,
   Modal,
   Platform,
   Pressable,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -28,9 +27,8 @@ export interface CallNoteDialogProps {
   requireFollowUp?: boolean;
   initialText: string;
   initialFollowUpAt?: string | null;
-  initialSyncToCalendar?: boolean;
   onClose: () => void;
-  onSave: (text: string, followUpAt: string | null, syncToCalendar: boolean) => void;
+  onSave: (text: string, followUpAt: string | null) => void;
   onDelete?: () => void;
 }
 
@@ -64,7 +62,6 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
     requireFollowUp = false,
     initialText,
     initialFollowUpAt = null,
-    initialSyncToCalendar = false,
     onClose,
     onSave,
     onDelete,
@@ -79,20 +76,23 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
     const [followUpAt, setFollowUpAt] = useState<string | null>(
       resolvedInitialFollowUp
     );
-    const [syncToCalendar, setSyncToCalendar] = useState(
-      Boolean(initialSyncToCalendar && resolvedInitialFollowUp)
-    );
-    const [calendarHint, setCalendarHint] = useState<{
-      message: string;
-      showOpenSettings: boolean;
-    } | null>(null);
-    const [isCheckingCalendarPerm, setIsCheckingCalendarPerm] = useState(false);
+    const [canExactAlarm, setCanExactAlarm] = useState(true);
+    const [isSaving, setIsSaving] = useState(false);
     const [androidPickerStep, setAndroidPickerStep] = useState<'none' | 'date' | 'time'>('none');
     const [iosPickerVisible, setIosPickerVisible] = useState(false);
     const [pendingPickerDate, setPendingPickerDate] = useState<Date>(() =>
       getDefaultPickerDate(resolvedInitialFollowUp)
     );
     const [errorText, setErrorText] = useState<string | null>(null);
+
+    const refreshExactAlarmPermission = useCallback(async () => {
+      if (Platform.OS !== 'android') {
+        setCanExactAlarm(true);
+        return;
+      }
+      const allowed = await CallerIdBridge.canScheduleExactAlarms();
+      setCanExactAlarm(allowed);
+    }, []);
 
     useEffect(() => {
       if (visible) {
@@ -103,15 +103,29 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
             : null);
         setText(initialText);
         setFollowUpAt(nextFollowUp);
-        setSyncToCalendar(Boolean(initialSyncToCalendar && nextFollowUp));
-        setCalendarHint(null);
-        setIsCheckingCalendarPerm(false);
+        setIsSaving(false);
         setAndroidPickerStep('none');
         setIosPickerVisible(false);
         setPendingPickerDate(getDefaultPickerDate(nextFollowUp));
         setErrorText(null);
       }
-    }, [initialFollowUpAt, initialSyncToCalendar, initialText, mode, requireFollowUp, visible]);
+    }, [initialFollowUpAt, initialText, mode, requireFollowUp, visible]);
+
+    useEffect(() => {
+      if (!visible || Platform.OS !== 'android' || !followUpAt) {
+        setCanExactAlarm(true);
+        return;
+      }
+      void refreshExactAlarmPermission();
+      const sub = AppState.addEventListener('change', (nextState) => {
+        if (nextState === 'active') {
+          void refreshExactAlarmPermission();
+        }
+      });
+      return () => {
+        sub.remove();
+      };
+    }, [followUpAt, refreshExactAlarmPermission, visible]);
 
     const handleOpenDirectPicker = (): void => {
       const seed = getDefaultPickerDate(followUpAt);
@@ -166,50 +180,14 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
       setIosPickerVisible(false);
     };
 
-    const handleToggleCalendarSync = async (nextValue: boolean): Promise<void> => {
-      if (!nextValue) {
-        setSyncToCalendar(false);
-        setCalendarHint(null);
-        return;
-      }
-      if (isCheckingCalendarPerm) {
-        return;
-      }
-      setIsCheckingCalendarPerm(true);
-      setCalendarHint(null);
-      try {
-        let granted = await CallerIdBridge.checkCalendarPermission();
-        let canAskAgain = true;
-        if (!granted) {
-          const req = await CallerIdBridge.requestCalendarPermissions();
-          granted = req.granted;
-          canAskAgain = req.canAskAgain;
-        }
-        if (granted) {
-          setSyncToCalendar(true);
-          setCalendarHint(null);
-        } else {
-          setSyncToCalendar(false);
-          setCalendarHint({
-            message: canAskAgain
-              ? 'Calendar permission is required to add follow-ups to your phone calendar.'
-              : 'Calendar permission is disabled. Open Settings to allow Calendar access.',
-            showOpenSettings: !canAskAgain,
-          });
-        }
-      } finally {
-        setIsCheckingCalendarPerm(false);
-      }
+    const handleOpenExactAlarmSettings = (): void => {
+      void CallerIdBridge.openExactAlarmSettings();
     };
 
-    const handleOpenSettings = async (): Promise<void> => {
-      const opened = await CallerIdBridge.openAppSettings();
-      if (!opened) {
-        await Linking.openSettings();
+    const handleSubmit = async (): Promise<void> => {
+      if (isSaving) {
+        return;
       }
-    };
-
-    const handleSubmit = (): void => {
       const trimmed = text.trim();
       if (trimmed.length === 0) {
         setErrorText('Please enter a note before saving.');
@@ -220,7 +198,21 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
         return;
       }
 
-      onSave(trimmed, followUpAt, Boolean(followUpAt && syncToCalendar));
+      if (followUpAt && Platform.OS === 'android') {
+        setIsSaving(true);
+        try {
+          const hasPerm = await CallerIdBridge.hasNotificationPermission();
+          if (!hasPerm) {
+            await CallerIdBridge.requestNotificationPermission();
+          }
+        } catch {
+          // Non-blocking: still save the follow-up note if notification prompt fails.
+        } finally {
+          setIsSaving(false);
+        }
+      }
+
+      onSave(trimmed, followUpAt);
     };
 
     const handleConfirmDelete = (): void => {
@@ -279,7 +271,78 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
             </View>
 
             <View style={styles.body}>
-              <Text style={styles.label}>Note</Text>
+              <View style={styles.labelRow}>
+                <Text style={styles.label}>Notes</Text>
+                <View style={styles.labelFollowUpWrap}>
+                  {followUpAt ? (
+                    <View style={styles.selectedChip}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Change follow-up date"
+                        onPress={handleOpenDirectPicker}
+                        style={({ pressed }) => [
+                          styles.selectedChipDateBtn,
+                          pressed && styles.chipBtnPressed,
+                        ]}
+                      >
+                        <MaterialIcons
+                          name="event"
+                          size={14}
+                          color={theme.colors.actionBlue}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          ellipsizeMode="tail"
+                          style={styles.selectedChipText}
+                        >
+                          {formatFollowUpDateTime(followUpAt)}
+                        </Text>
+                      </Pressable>
+                      {!requireFollowUp ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Clear follow-up date"
+                          hitSlop={{ top: 10, right: 10, bottom: 10, left: 6 }}
+                          onPress={() => {
+                            setFollowUpAt(null);
+                            setIosPickerVisible(false);
+                          }}
+                          style={({ pressed }) => [
+                            styles.clearDateBtn,
+                            pressed && styles.chipBtnPressed,
+                          ]}
+                        >
+                          <MaterialIcons
+                            name="close"
+                            size={15}
+                            color={theme.colors.actionBlue}
+                          />
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Add follow-up date"
+                      onPress={handleOpenDirectPicker}
+                      style={({ pressed }) => [
+                        styles.addFollowUpChip,
+                        pressed && styles.addFollowUpChipPressed,
+                      ]}
+                    >
+                      <MaterialIcons
+                        name="event"
+                        size={15}
+                        color={theme.colors.actionBlue}
+                      />
+                      <Text numberOfLines={1} style={styles.addFollowUpText}>
+                        Add date
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+
               <TextInput
                 autoFocus
                 multiline
@@ -301,62 +364,6 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
               />
               {errorText ? <Text style={styles.errorText}>{errorText}</Text> : null}
 
-              <View style={styles.followUpRow}>
-                {followUpAt ? (
-                  <View style={styles.selectedChip}>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={handleOpenDirectPicker}
-                      style={styles.selectedChipContent}
-                    >
-                      <MaterialIcons
-                        name="event"
-                        size={14}
-                        color={theme.colors.actionBlue}
-                      />
-                      <Text style={styles.selectedChipText}>
-                        {formatFollowUpDateTime(followUpAt)}
-                      </Text>
-                    </Pressable>
-                    {!requireFollowUp ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel="Clear follow-up date"
-                        hitSlop={8}
-                        onPress={() => {
-                          setFollowUpAt(null);
-                          setSyncToCalendar(false);
-                          setCalendarHint(null);
-                          setIosPickerVisible(false);
-                        }}
-                      >
-                        <MaterialIcons
-                          name="close"
-                          size={14}
-                          color={theme.colors.actionBlue}
-                        />
-                      </Pressable>
-                    ) : null}
-                  </View>
-                ) : (
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={handleOpenDirectPicker}
-                    style={({ pressed }) => [
-                      styles.addFollowUpChip,
-                      pressed && styles.addFollowUpChipPressed,
-                    ]}
-                  >
-                    <MaterialIcons
-                      name="add"
-                      size={15}
-                      color={theme.colors.actionBlue}
-                    />
-                    <Text style={styles.addFollowUpText}>Follow-up date</Text>
-                  </Pressable>
-                )}
-              </View>
-
               {requireFollowUp ? (
                 <Text style={styles.requiredHint}>
                   {mode === 'edit'
@@ -365,65 +372,27 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
                 </Text>
               ) : null}
 
-              {followUpAt && Platform.OS === 'android' ? (
-                <View style={styles.calendarToggleBox}>
+              {followUpAt && Platform.OS === 'android' && !canExactAlarm ? (
+                <View style={styles.exactAlarmBanner}>
+                  <MaterialIcons
+                    name="alarm"
+                    size={18}
+                    color={theme.colors.actionBlue}
+                  />
+                  <Text style={styles.exactAlarmText}>
+                    Allow exact alarms so follow-up alerts ring on time when the phone is locked.
+                  </Text>
                   <Pressable
-                    accessibilityRole="switch"
-                    accessibilityState={{ checked: syncToCalendar }}
-                    onPress={() => {
-                      void handleToggleCalendarSync(!syncToCalendar);
-                    }}
-                    style={styles.calendarToggleRow}
+                    accessibilityRole="button"
+                    accessibilityLabel="Allow exact alarms"
+                    onPress={handleOpenExactAlarmSettings}
+                    style={({ pressed }) => [
+                      styles.exactAlarmBtn,
+                      pressed && styles.exactAlarmBtnPressed,
+                    ]}
                   >
-                    <MaterialIcons
-                      name="event-available"
-                      size={18}
-                      color={
-                        syncToCalendar
-                          ? theme.colors.actionBlue
-                          : theme.colors.textSecondary
-                      }
-                    />
-                    <View style={styles.calendarToggleTextCol}>
-                      <Text style={styles.calendarToggleTitle}>
-                        Sync to phone calendar
-                      </Text>
-                      <Text style={styles.calendarToggleSubtitle}>
-                        Adds a private 15-min reminder on this device
-                      </Text>
-                    </View>
-                    <Switch
-                      value={syncToCalendar}
-                      disabled={isCheckingCalendarPerm}
-                      onValueChange={(val) => {
-                        void handleToggleCalendarSync(val);
-                      }}
-                      trackColor={{
-                        false: theme.colors.borderVariant,
-                        true: theme.colors.actionBlue,
-                      }}
-                      thumbColor={theme.colors.surfaceCard}
-                    />
+                    <Text style={styles.exactAlarmBtnText}>Allow</Text>
                   </Pressable>
-                  {calendarHint ? (
-                    <View style={styles.calendarHintRow}>
-                      <Text style={styles.calendarHintText}>
-                        {calendarHint.message}
-                      </Text>
-                      {calendarHint.showOpenSettings ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          onPress={() => {
-                            void handleOpenSettings();
-                          }}
-                        >
-                          <Text style={styles.calendarSettingsLink}>
-                            Open Settings
-                          </Text>
-                        </Pressable>
-                      ) : null}
-                    </View>
-                  ) : null}
                 </View>
               ) : null}
 
@@ -477,8 +446,10 @@ export const CallNoteDialog: React.FC<CallNoteDialogProps> = React.memo(
                   <AppButton
                     label={requireFollowUp ? 'Save Follow-Up' : 'Save Note'}
                     variant="primary"
-                    disabled={isSaveDisabled}
-                    onPress={handleSubmit}
+                    disabled={isSaveDisabled || isSaving}
+                    onPress={() => {
+                      void handleSubmit();
+                    }}
                     height={44}
                   />
                 </View>
@@ -554,10 +525,24 @@ const styles = StyleSheet.create({
     marginTop: 18,
     gap: theme.spacing.spaceSm,
   },
+  labelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.spacing.spaceSm,
+  },
   label: {
     ...theme.typography.labelMd,
     color: theme.colors.textSecondary,
     paddingHorizontal: theme.spacing.spaceXs,
+    flexShrink: 0,
+  },
+  labelFollowUpWrap: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
   },
   input: {
     minHeight: 96,
@@ -580,17 +565,12 @@ const styles = StyleSheet.create({
     color: theme.colors.dangerCritical,
     paddingHorizontal: theme.spacing.spaceXs,
   },
-  followUpRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingTop: 2,
-  },
   addFollowUpChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 5,
     borderRadius: theme.radii.full,
     backgroundColor: theme.colors.actionBlueTint,
     borderWidth: 1,
@@ -605,22 +585,39 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   selectedChip: {
+    maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
     borderRadius: theme.radii.full,
     backgroundColor: theme.colors.actionBlueTint,
     borderWidth: 1,
     borderColor: theme.colors.actionBlue,
+    overflow: 'hidden',
   },
-  selectedChipContent: {
+  selectedChipDateBtn: {
+    flexShrink: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 4,
+    paddingLeft: 10,
+    paddingRight: 8,
+    paddingVertical: 5,
+  },
+  clearDateBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: theme.radii.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 2,
+    flexShrink: 0,
+  },
+  chipBtnPressed: {
+    backgroundColor: theme.colors.noteBubblePressed,
   },
   selectedChipText: {
+    flexShrink: 1,
     ...theme.typography.labelMd,
     color: theme.colors.actionBlue,
     fontWeight: '600',
@@ -633,46 +630,38 @@ const styles = StyleSheet.create({
   iosPickerWrap: {
     marginTop: 4,
   },
-  calendarToggleBox: {
-    backgroundColor: theme.colors.surfaceSubtle,
-    borderRadius: theme.radii.md,
-    borderWidth: 1,
-    borderColor: theme.colors.borderVariant50,
-    paddingHorizontal: theme.spacing.spaceMd,
-    paddingVertical: theme.spacing.spaceSm,
-    gap: 6,
-  },
-  calendarToggleRow: {
+  exactAlarmBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.spacing.spaceSm,
+    backgroundColor: theme.colors.actionBlueTint,
+    borderRadius: theme.radii.md,
+    borderWidth: 1,
+    borderColor: theme.colors.noteBubbleBorder,
+    paddingHorizontal: theme.spacing.spaceMd,
+    paddingVertical: theme.spacing.spaceSm,
   },
-  calendarToggleTextCol: {
+  exactAlarmText: {
     flex: 1,
     minWidth: 0,
-    gap: 1,
-  },
-  calendarToggleTitle: {
-    ...theme.typography.labelMd,
-    fontWeight: '600',
-    color: theme.colors.textPrimary,
-  },
-  calendarToggleSubtitle: {
     ...theme.typography.labelSm,
-    color: theme.colors.textMuted,
+    color: theme.colors.textSecondary,
+    lineHeight: 16,
   },
-  calendarHintRow: {
-    gap: 4,
-    paddingTop: 2,
+  exactAlarmBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: theme.radii.full,
+    backgroundColor: theme.colors.actionBlue,
+    flexShrink: 0,
   },
-  calendarHintText: {
-    ...theme.typography.labelSm,
-    color: theme.colors.dangerCritical,
+  exactAlarmBtnPressed: {
+    backgroundColor: theme.colors.actionBluePressed,
   },
-  calendarSettingsLink: {
+  exactAlarmBtnText: {
     ...theme.typography.labelSm,
     fontWeight: '700',
-    color: theme.colors.actionBlue,
+    color: theme.colors.onSecondary,
   },
   actions: {
     flexDirection: 'row',

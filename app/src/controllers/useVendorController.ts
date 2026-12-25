@@ -33,7 +33,6 @@ export interface NoteDialogState {
   noteId?: string;
   initialText: string;
   initialFollowUpAt?: string | null;
-  initialSyncToCalendar?: boolean;
 }
 
 export interface NoteOptionsTarget {
@@ -85,8 +84,7 @@ export interface VendorControllerResult {
   closeNoteDialog: () => void;
   handleSaveNote: (
     text: string,
-    followUpAt: string | null,
-    syncToCalendar: boolean
+    followUpAt: string | null
   ) => Promise<void>;
   openClearHistoryDialog: () => void;
   closeClearHistoryDialog: () => void;
@@ -100,9 +98,6 @@ export interface VendorControllerResult {
 export function useVendorController(contactId: string): VendorControllerResult {
   const contacts = useVendorStore((state) => state.contacts);
   const callLogsMap = useVendorStore((state) => state.callLogsByContact);
-  const calendarSyncedNoteIds = useVendorStore(
-    (state) => state.calendarSyncedNoteIds
-  );
   const updateContact = useVendorStore((state) => state.updateContact);
   const deleteContacts = useVendorStore((state) => state.deleteContacts);
   const clearContactEmptyCallLogs = useVendorStore(
@@ -249,7 +244,6 @@ export function useVendorController(contactId: string): VendorControllerResult {
       logId,
       initialText: '',
       initialFollowUpAt: null,
-      initialSyncToCalendar: false,
     });
   }, []);
 
@@ -303,9 +297,8 @@ export function useVendorController(contactId: string): VendorControllerResult {
       noteId: note.id,
       initialText: note.text,
       initialFollowUpAt: note.followUpAt ?? null,
-      initialSyncToCalendar: calendarSyncedNoteIds.includes(note.id),
     });
-  }, [calendarSyncedNoteIds, noteOptionsTarget]);
+  }, [noteOptionsTarget]);
 
   const handleChooseDeleteNote = useCallback(() => {
     if (!noteOptionsTarget) {
@@ -322,11 +315,7 @@ export function useVendorController(contactId: string): VendorControllerResult {
   }, []);
 
   const handleSaveNote = useCallback(
-    async (
-      text: string,
-      followUpAt: string | null,
-      syncToCalendar: boolean
-    ) => {
+    async (text: string, followUpAt: string | null) => {
       if (!noteDialogState || text.trim().length === 0) {
         return;
       }
@@ -334,44 +323,28 @@ export function useVendorController(contactId: string): VendorControllerResult {
       setNoteDialogState(null);
 
       try {
-        let calendarOutcome;
         if (activeDialog.mode === 'edit' && activeDialog.noteId) {
-          calendarOutcome = await updateCallNote(
+          await updateCallNote(
             contactId,
             activeDialog.logId,
             activeDialog.noteId,
             text,
             followUpAt,
-            undefined,
-            syncToCalendar
+            undefined
           );
-          if (!calendarOutcome.ok && calendarOutcome.message) {
-            showToast(calendarOutcome.message);
-          } else {
-            showToast(followUpAt ? 'Follow-up saved' : 'Note saved');
-          }
+          showToast(followUpAt ? 'Follow-up saved' : 'Note saved');
         } else {
           if (activeDialog.logId) {
-            calendarOutcome = await addCallNote(
+            await addCallNote(
               contactId,
               activeDialog.logId,
               text,
-              followUpAt,
-              syncToCalendar
+              followUpAt
             );
           } else {
-            calendarOutcome = await addManualNoteEntry(
-              contactId,
-              text,
-              followUpAt,
-              syncToCalendar
-            );
+            await addManualNoteEntry(contactId, text, followUpAt);
           }
-          if (!calendarOutcome.ok && calendarOutcome.message) {
-            showToast(calendarOutcome.message);
-          } else {
-            showToast(followUpAt ? 'Follow-up saved' : 'Note saved');
-          }
+          showToast(followUpAt ? 'Follow-up saved' : 'Note saved');
         }
       } catch {
         showToast('Unable to save note');

@@ -42,19 +42,6 @@ export interface RuntimePermissionsResult {
   canAskAgain: boolean;
 }
 
-export interface CalendarPermissionsResult {
-  granted: boolean;
-  canAskAgain: boolean;
-}
-
-export interface CalendarEventSyncResult {
-  ok: boolean;
-  calendarId: string;
-  eventId: string;
-  errorCode?: string;
-  message?: string;
-}
-
 export interface CompletedContactCall {
   osCallKey: string;
   contactId: string;
@@ -88,23 +75,17 @@ interface NativeCallerIdModule {
   clearDirectory?: () => Promise<boolean>;
   consumeCompletedCalls?: () => Promise<string>;
   placeDirectCall?: (phoneNumber: string) => Promise<boolean>;
-  checkCalendarPermission?: () => Promise<boolean>;
-  requestCalendarPermissions?: () => Promise<{
-    granted?: boolean;
-    canAskAgain?: boolean;
-  }>;
-  upsertFollowUpCalendarEvent?: (
-    existingCalendarId: string,
-    existingEventId: string,
-    startAtMs: number
-  ) => Promise<{
-    ok?: boolean;
-    calendarId?: string;
-    eventId?: string;
-    errorCode?: string;
-    message?: string;
-  }>;
-  deleteFollowUpCalendarEvent?: (existingEventId: string) => Promise<boolean>;
+  hasNotificationPermission?: () => Promise<boolean>;
+  requestNotificationPermission?: () => Promise<boolean>;
+  canScheduleExactAlarms?: () => Promise<boolean>;
+  openExactAlarmSettings?: () => Promise<void>;
+  scheduleFollowUpAlarm?: (
+    noteId: string,
+    title: string,
+    body: string,
+    triggerAtMs: number
+  ) => Promise<boolean>;
+  cancelFollowUpAlarm?: (noteId: string) => Promise<boolean>;
 }
 
 function getNativeModule(): NativeCallerIdModule | null {
@@ -440,114 +421,118 @@ export const CallerIdBridge = {
     }
   },
 
-  async checkCalendarPermission(): Promise<boolean> {
+  async hasNotificationPermission(): Promise<boolean> {
     if (Platform.OS !== 'android') {
       return false;
     }
     const mod = getNativeModule();
-    if (mod?.checkCalendarPermission) {
+    if (mod?.hasNotificationPermission) {
       try {
-        return await mod.checkCalendarPermission();
+        return await mod.hasNotificationPermission();
       } catch {
         return false;
       }
     }
-    try {
-      const readOk = await PermissionsAndroid.check(
-        PermissionsAndroid.PERMISSIONS.READ_CALENDAR
-      );
-      const writeOk = await PermissionsAndroid.check(
-        PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR
-      );
-      return readOk && writeOk;
-    } catch {
-      return false;
-    }
-  },
-
-  async requestCalendarPermissions(): Promise<CalendarPermissionsResult> {
-    if (Platform.OS !== 'android') {
-      return { granted: false, canAskAgain: false };
-    }
-    const mod = getNativeModule();
-    if (mod?.requestCalendarPermissions) {
+    if (Number(Platform.Version) >= 33) {
       try {
-        const res = await mod.requestCalendarPermissions();
-        return {
-          granted: Boolean(res.granted),
-          canAskAgain: res.canAskAgain !== false,
-        };
+        return await PermissionsAndroid.check(
+          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+        );
       } catch {
-        return { granted: false, canAskAgain: true };
+        return false;
       }
     }
+    return true;
+  },
+
+  async requestNotificationPermission(): Promise<boolean> {
+    if (Platform.OS !== 'android') {
+      return false;
+    }
+    const mod = getNativeModule();
+    if (mod?.requestNotificationPermission) {
+      try {
+        return await mod.requestNotificationPermission();
+      } catch {
+        return false;
+      }
+    }
+    if (Number(Platform.Version) >= 33) {
+      try {
+        const res = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+        );
+        return res === PermissionsAndroid.RESULTS.GRANTED;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  },
+
+  async canScheduleExactAlarms(): Promise<boolean> {
+    if (Platform.OS !== 'android') {
+      return true;
+    }
+    const mod = getNativeModule();
+    if (!mod?.canScheduleExactAlarms) {
+      return true;
+    }
     try {
-      const results = await PermissionsAndroid.requestMultiple([
-        PermissionsAndroid.PERMISSIONS.READ_CALENDAR,
-        PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR,
-      ]);
-      const granted =
-        results[PermissionsAndroid.PERMISSIONS.READ_CALENDAR] ===
-          PermissionsAndroid.RESULTS.GRANTED &&
-        results[PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR] ===
-          PermissionsAndroid.RESULTS.GRANTED;
-      const canAskAgain =
-        results[PermissionsAndroid.PERMISSIONS.READ_CALENDAR] !==
-          PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN &&
-        results[PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR] !==
-          PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN;
-      return { granted, canAskAgain };
+      return await mod.canScheduleExactAlarms();
     } catch {
-      return { granted: false, canAskAgain: true };
+      return true;
     }
   },
 
-  async upsertFollowUpCalendarEvent(params: {
-    existingCalendarId?: string;
-    existingEventId?: string;
-    startAtMs: number;
-  }): Promise<CalendarEventSyncResult> {
+  async openExactAlarmSettings(): Promise<void> {
+    if (Platform.OS !== 'android') {
+      return;
+    }
     const mod = getNativeModule();
-    if (Platform.OS !== 'android' || !mod?.upsertFollowUpCalendarEvent) {
-      return {
-        ok: false,
-        calendarId: '',
-        eventId: '',
-        errorCode: 'UNSUPPORTED',
-        message: 'Phone calendar sync is available on Android devices.',
-      };
+    if (!mod?.openExactAlarmSettings) {
+      return;
     }
     try {
-      const res = await mod.upsertFollowUpCalendarEvent(
-        params.existingCalendarId ?? '',
-        params.existingEventId ?? '',
-        params.startAtMs
-      );
-      return {
-        ok: Boolean(res.ok),
-        calendarId: res.calendarId ?? '',
-        eventId: res.eventId ?? '',
-        errorCode: res.errorCode ?? '',
-        message: res.message ?? '',
-      };
+      await mod.openExactAlarmSettings();
     } catch {
-      return {
-        ok: false,
-        calendarId: '',
-        eventId: '',
-        errorCode: 'SYNC_ERROR',
-        message: 'Unable to sync event with your phone calendar.',
-      };
+      // Ignore if Settings activity fails to launch on restricted OEM builds.
     }
   },
 
-  async deleteFollowUpCalendarEvent(existingEventId: string): Promise<boolean> {
+  async scheduleFollowUpAlarm(params: {
+    noteId: string;
+    title: string;
+    body: string;
+    triggerAtMs: number;
+  }): Promise<boolean> {
     const mod = getNativeModule();
-    if (Platform.OS !== 'android' || !mod?.deleteFollowUpCalendarEvent) {
+    if (Platform.OS !== 'android' || !mod?.scheduleFollowUpAlarm) {
       return false;
     }
     try {
-      return await mod.deleteFollowUpCalendarEvent(existingEventId);
+      const safeTriggerAtMs =
+        typeof params.triggerAtMs === 'number' && Number.isFinite(params.triggerAtMs)
+          ? params.triggerAtMs
+          : -1;
+      return await mod.scheduleFollowUpAlarm(
+        params.noteId ?? '',
+        params.title ?? '',
+        params.body ?? '',
+        safeTriggerAtMs
+      );
+    } catch {
+      return false;
+    }
+  },
+
+  async cancelFollowUpAlarm(noteId: string): Promise<boolean> {
+    const mod = getNativeModule();
+    if (Platform.OS !== 'android' || !mod?.cancelFollowUpAlarm) {
+      return false;
+    }
+    try {
+      return await mod.cancelFollowUpAlarm(noteId ?? '');
     } catch {
       return false;
     }

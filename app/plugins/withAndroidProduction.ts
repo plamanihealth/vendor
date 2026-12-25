@@ -20,6 +20,8 @@ const PROGUARD_MARKER_START = '# >>> Plamani release keep rules';
 const PROGUARD_RULES_BLOCK = `${PROGUARD_MARKER_START}
 -keep class com.plamani.app.callerid.** { *; }
 -keep class com.plamani.app.dev.callerid.** { *; }
+-keep class com.plamani.app.followup.** { *; }
+-keep class com.plamani.app.dev.followup.** { *; }
 -keep class com.plamani.app.network.** { *; }
 -keep class com.plamani.app.dev.network.** { *; }
 -keep class expo.modules.sqlite.** { *; }

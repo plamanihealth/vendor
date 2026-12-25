@@ -1,6 +1,6 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import React from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { FollowUpItem } from '../../models/CallLog';
 import { theme } from '../../theme/theme';
@@ -14,14 +14,12 @@ export interface FollowUpRowCardProps {
   item: FollowUpItem;
   variant: 'active' | 'past';
   sectionIso?: string;
-  isCalendarSynced?: boolean;
   isSelectionMode?: boolean;
   isSelected?: boolean;
   onPressContact: (contactId: string) => void;
   onPressCall: (item: FollowUpItem) => void;
   onPressDone?: (noteId: string) => void;
   onPressEdit?: (item: FollowUpItem) => void;
-  onPressToggleCalendar?: (item: FollowUpItem) => void;
   onLongPress?: (noteId: string) => void;
   onToggleSelect?: (noteId: string) => void;
 }
@@ -48,14 +46,12 @@ export const FollowUpRowCard: React.FC<FollowUpRowCardProps> = React.memo(
     item,
     variant,
     sectionIso,
-    isCalendarSynced = false,
     isSelectionMode = false,
     isSelected = false,
     onPressContact,
     onPressCall,
     onPressDone,
     onPressEdit,
-    onPressToggleCalendar,
     onLongPress,
     onToggleSelect,
   }) => {
@@ -197,35 +193,6 @@ export const FollowUpRowCard: React.FC<FollowUpRowCardProps> = React.memo(
               style={styles.actionsRow}
               pointerEvents={isSelectionMode ? 'none' : 'auto'}
             >
-              {!isPast && Platform.OS === 'android' && onPressToggleCalendar ? (
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={isSelectionMode}
-                  accessibilityState={{ selected: isCalendarSynced }}
-                  accessibilityLabel={
-                    isCalendarSynced
-                      ? 'Remove follow-up from phone calendar'
-                      : 'Add follow-up to phone calendar'
-                  }
-                  onPress={() => onPressToggleCalendar(item)}
-                  style={({ pressed }) => [
-                    styles.iconActionBtn,
-                    isCalendarSynced && styles.iconActionBtnActive,
-                    pressed && styles.iconActionBtnPressed,
-                  ]}
-                >
-                  <MaterialIcons
-                    name={isCalendarSynced ? 'event-available' : 'event'}
-                    size={15}
-                    color={
-                      isCalendarSynced
-                        ? theme.colors.actionBlue
-                        : theme.colors.textSecondary
-                    }
-                  />
-                </Pressable>
-              ) : null}
-
               {!isPast && onPressEdit ? (
                 <Pressable
                   accessibilityRole="button"
@@ -443,10 +410,6 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.surfaceSubtle,
     borderWidth: 1,
     borderColor: theme.colors.borderVariant50,
-  },
-  iconActionBtnActive: {
-    backgroundColor: theme.colors.actionBlueTint,
-    borderColor: theme.colors.noteBubbleBorder,
   },
   iconActionBtnPressed: {
     backgroundColor: theme.colors.noteBubblePressed,

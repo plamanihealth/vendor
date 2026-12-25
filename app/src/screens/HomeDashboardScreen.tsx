@@ -36,7 +36,6 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
     recentsRows,
     contactsRows,
     followUpRows,
-    calendarSyncedNoteIds,
     activeFollowUpCount,
     pastFollowUpCount,
     isSelectionMode,
@@ -62,7 +61,6 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
     handleAllowCallerId,
     handleClearAllCallLogs,
     handleMarkFollowUpDone,
-    handleToggleFollowUpCalendar,
     handleClearPastFollowUps,
     handleCallFollowUp,
     openAddStandaloneFollowUp,
@@ -132,11 +130,6 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
     [selectedFollowUpIds]
   );
 
-  const calendarSyncedIdSet = React.useMemo(
-    () => new Set(calendarSyncedNoteIds),
-    [calendarSyncedNoteIds]
-  );
-
   const renderItem = useCallback<ListRenderItem<HomeListRow>>(
     ({ item }) => {
       if (item.type === 'header') {
@@ -167,7 +160,6 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
             item={item.followUp}
             variant={followUpSegment}
             sectionIso={item.sectionIso}
-            isCalendarSynced={calendarSyncedIdSet.has(item.followUp.noteId)}
             isSelectionMode={isFollowUpSelectionMode}
             isSelected={selectedFollowUpIdSet.has(item.followUp.noteId)}
             onPressContact={handlePressFollowUpContact}
@@ -185,13 +177,6 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
               followUpSegment === 'active'
                 ? (followUp) => {
                     openEditFollowUp(followUp);
-                  }
-                : undefined
-            }
-            onPressToggleCalendar={
-              followUpSegment === 'active'
-                ? (followUp) => {
-                    void handleToggleFollowUpCalendar(followUp);
                   }
                 : undefined
             }
@@ -215,7 +200,6 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
     },
     [
       activeTab,
-      calendarSyncedIdSet,
       enterFollowUpSelectionMode,
       followUpSegment,
       handleCallContact,
@@ -224,7 +208,6 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
       handleMarkFollowUpDone,
       handlePressContact,
       handlePressFollowUpContact,
-      handleToggleFollowUpCalendar,
       isFollowUpSelectionMode,
       isSelectionMode,
       openEditFollowUp,
@@ -526,7 +509,6 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
             isFollowUpSelectionMode,
             selectedFollowUpIds,
             followUpSegment,
-            calendarSyncedNoteIds,
           }}
           renderItem={renderItem}
           getItemType={getItemType}
@@ -702,10 +684,9 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
         requireFollowUp={Boolean(followUpDialogState?.isStandalone)}
         initialText={followUpDialogState?.initialText ?? ''}
         initialFollowUpAt={followUpDialogState?.initialFollowUpAt ?? null}
-        initialSyncToCalendar={Boolean(followUpDialogState?.initialSyncToCalendar)}
         onClose={closeFollowUpDialog}
-        onSave={(text, followUpAt, syncToCalendar) => {
-          void handleSaveFollowUpNote(text, followUpAt, syncToCalendar);
+        onSave={(text, followUpAt) => {
+          void handleSaveFollowUpNote(text, followUpAt);
         }}
       />
     </ScreenWrapper>

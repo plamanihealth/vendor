@@ -148,8 +148,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         'android.permission.READ_CALL_LOG',
         'android.permission.SYSTEM_ALERT_WINDOW',
         'android.permission.POST_NOTIFICATIONS',
-        'android.permission.READ_CALENDAR',
-        'android.permission.WRITE_CALENDAR',
+        'android.permission.RECEIVE_BOOT_COMPLETED',
+        'android.permission.SCHEDULE_EXACT_ALARM',
       ],
       blockedPermissions: [
         'android.permission.READ_CONTACTS',

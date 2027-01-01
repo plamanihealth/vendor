@@ -1,5 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
-import { Linking, Platform, Share } from 'react-native';
+import { Linking, PermissionsAndroid, Platform, Share } from 'react-native';
 
 import { WEB_BASE_URL } from '../config/site';
 import type { User } from '../models/User';
@@ -36,42 +36,145 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+const DIRECT_CALL_DEBOUNCE_MS = 600;
+let lastCallTriggerAtMs = 0;
+
+function sanitizeDirectCallTarget(rawPhone: string): string {
+  const trimmed = rawPhone.trim();
+  if (!trimmed || trimmed.includes('*') || trimmed.includes('#')) {
+    return '';
+  }
+  const normalized = normalizePhoneNumber(trimmed);
+  const candidate = normalized.e164 || trimmed;
+  let cleaned = '';
+  for (let i = 0; i < candidate.length; i += 1) {
+    const ch = candidate[i];
+    if (ch >= '0' && ch <= '9') {
+      cleaned += ch;
+    } else if (ch === '+' && i === 0) {
+      cleaned += ch;
+    }
+  }
+  return /\d/.test(cleaned) ? cleaned : '';
+}
+
+function buildSafeTelDialUrl(rawPhone: string): string {
+  const trimmed = rawPhone.trim();
+  const hasUssdOrMmi = trimmed.includes('*') || trimmed.includes('#');
+  const dialChars = hasUssdOrMmi
+    ? trimmed.replace(/[^0-9+*#]/g, '')
+    : sanitizeDirectCallTarget(trimmed);
+  if (!dialChars) {
+    return '';
+  }
+  return `tel:${dialChars.replace(/#/g, '%23')}`;
+}
+
+async function openDialerUrl(telUrl: string): Promise<boolean> {
+  if (!telUrl) {
+    return false;
+  }
+  try {
+    await Linking.openURL(telUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Launches the native device phone dialer for the given number.
+ * Initiates a phone call for dedicated Call buttons.
+ * Uses Android CALL_PHONE direct dial when permitted (except for USSD/MMI codes containing * or #),
+ * and falls back silently to ACTION_DIAL (`tel:`) if permission is denied or unsupported.
  */
-export async function openPhoneCall(phone: string, label?: string): Promise<LinkActionResult> {
-  const normalized = normalizePhoneNumber(phone);
-  const dialTarget = normalized.e164 || phone.replace(/\s+/g, '');
-  const url = `tel:${dialTarget}`;
+export async function callPhoneNumber(
+  phoneRaw: string,
+  label?: string
+): Promise<LinkActionResult> {
+  const nowMs = Date.now();
+  if (nowMs - lastCallTriggerAtMs < DIRECT_CALL_DEBOUNCE_MS) {
+    return { ok: true, message: '' };
+  }
+  lastCallTriggerAtMs = nowMs;
+
+  const trimmed = phoneRaw.trim();
+  const normalized = normalizePhoneNumber(trimmed);
+  const hasUssdOrMmi = trimmed.includes('*') || trimmed.includes('#');
+  const directTarget = sanitizeDirectCallTarget(trimmed);
+  const dialUrl = buildSafeTelDialUrl(trimmed);
+
+  if (!dialUrl) {
+    return {
+      ok: false,
+      message: 'No valid phone number available',
+    };
+  }
+
+  if (Platform.OS !== 'android' || hasUssdOrMmi || !directTarget) {
+    const opened = await openDialerUrl(dialUrl);
+    return {
+      ok: opened,
+      message: opened
+        ? label
+          ? `Calling ${label}...`
+          : `Calling ${normalized.display || trimmed}...`
+        : `Unable to start call for ${label ?? (normalized.display || trimmed)}`,
+    };
+  }
 
   try {
-    if (Platform.OS === 'android') {
-      const status = await CallerIdBridge.getStatus();
-      if (status.isSupported) {
-        await CallerIdBridge.placeDirectCall(dialTarget);
+    let hasCallPerm = await PermissionsAndroid.check(
+      PermissionsAndroid.PERMISSIONS.CALL_PHONE
+    );
+
+    if (!hasCallPerm) {
+      const requestResult = await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.CALL_PHONE,
+        {
+          title: 'Direct Call Permission',
+          message:
+            'Allow Plamani to place calls in one tap. If denied, calls open in your Phone app instead.',
+          buttonPositive: 'Allow',
+          buttonNegative: 'Use Phone App',
+        }
+      );
+      hasCallPerm = requestResult === PermissionsAndroid.RESULTS.GRANTED;
+    }
+
+    if (hasCallPerm) {
+      const started = await CallerIdBridge.placeDirectCall(directTarget);
+      if (started) {
         return {
           ok: true,
           message: label
             ? `Dialing ${label}...`
-            : `Dialing ${normalized.display}...`,
+            : `Dialing ${normalized.display || directTarget}...`,
         };
       }
     }
-
-    const supported = await Linking.canOpenURL(url);
-    if (supported) {
-      await Linking.openURL(url);
-    }
-    return {
-      ok: true,
-      message: label ? `Calling ${label}...` : `Calling ${normalized.display}...`,
-    };
   } catch {
-    return {
-      ok: false,
-      message: `Unable to start call for ${label ?? normalized.display}`,
-    };
+    // Fall through silently to dialer URI.
   }
+
+  const fallbackOpened = await openDialerUrl(dialUrl);
+  return {
+    ok: fallbackOpened,
+    message: fallbackOpened
+      ? label
+        ? `Calling ${label}...`
+        : `Calling ${normalized.display || trimmed}...`
+      : `Unable to start call for ${label ?? (normalized.display || trimmed)}`,
+  };
+}
+
+/**
+ * Launches a phone call using `callPhoneNumber`.
+ */
+export async function openPhoneCall(
+  phone: string,
+  label?: string
+): Promise<LinkActionResult> {
+  return callPhoneNumber(phone, label);
 }
 
 /**

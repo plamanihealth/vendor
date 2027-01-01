@@ -54,6 +54,9 @@ export const RootNavigator: React.FC = () => {
   const hydrateFromDatabase = useVendorStore((state) => state.hydrateFromDatabase);
   const setSyncStatus = useVendorStore((state) => state.setSyncStatus);
   const setPendingSyncCount = useVendorStore((state) => state.setPendingSyncCount);
+  const setInitialSyncMessage = useVendorStore(
+    (state) => state.setInitialSyncMessage
+  );
   const resetVendorStore = useVendorStore((state) => state.resetStore);
 
   useEffect(() => {
@@ -87,6 +90,7 @@ export const RootNavigator: React.FC = () => {
         onSyncStateChanged: (syncing) => {
           setSyncStatus(syncing);
         },
+        onInitialSyncProgress: setInitialSyncMessage,
         onUnauthorized: logout,
       });
 
@@ -105,6 +109,7 @@ export const RootNavigator: React.FC = () => {
     isHydratingSession,
     logout,
     resetVendorStore,
+    setInitialSyncMessage,
     setPendingSyncCount,
     setSyncStatus,
     setSyncedUser,

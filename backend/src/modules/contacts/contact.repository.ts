@@ -1,8 +1,8 @@
-import type { MyContact, Prisma } from '@prisma/client';
+import { type MyContact, Prisma } from '@prisma/client';
 
 import { buildDeltaCursorFilter } from '../../common/schemas/sync.schema';
 import { prisma } from '../../lib/prisma';
-import type { KeysetCursor } from '../../utils/cursor.util';
+import type { KeysetCursor, StringKeysetCursor } from '../../utils/cursor.util';
 import type { SerializedOwnerPublicProfile } from '../../utils/serializer.util';
 
 export class ContactRepository {
@@ -82,6 +82,86 @@ export class ContactRepository {
         deletedAt: { not: null },
       },
       orderBy: [{ deletedAt: 'desc' }, { updatedAt: 'desc' }],
+    });
+  }
+
+  async findActivePage(params: {
+    userId: string;
+    cursor?: StringKeysetCursor;
+    q?: string;
+    limit: number;
+  }): Promise<Array<MyContact & { sortKey: string }>> {
+    const cleanQuery = params.q?.trim() ?? '';
+    const digitsOnly = cleanQuery.replace(/\D/g, '');
+    const likePattern = `%${cleanQuery}%`;
+    const phonePattern = `%${digitsOnly.length > 10 && digitsOnly.startsWith('91') ? digitsOnly.slice(2) : digitsOnly}%`;
+
+    const searchSql =
+      cleanQuery.length > 0
+        ? digitsOnly.length >= 3
+          ? Prisma.sql`AND (
+              "name" ILIKE ${likePattern}
+              OR COALESCE("companyName", '') ILIKE ${likePattern}
+              OR COALESCE("memoryTag", '') ILIKE ${likePattern}
+              OR "phoneRaw" ILIKE ${likePattern}
+              OR CAST("phoneInt64" AS TEXT) LIKE ${phonePattern}
+            )`
+          : Prisma.sql`AND (
+              "name" ILIKE ${likePattern}
+              OR COALESCE("companyName", '') ILIKE ${likePattern}
+              OR COALESCE("memoryTag", '') ILIKE ${likePattern}
+              OR "phoneRaw" ILIKE ${likePattern}
+            )`
+        : Prisma.empty;
+
+    const cursorSql = params.cursor
+      ? Prisma.sql`AND (
+          LOWER(COALESCE(NULLIF(TRIM("name"), ''), '~')),
+          "id"
+        ) > (
+          ${params.cursor.sortKey},
+          ${params.cursor.id}::uuid
+        )`
+      : Prisma.empty;
+
+    return prisma.$queryRaw<Array<MyContact & { sortKey: string }>>`
+      SELECT *,
+        LOWER(COALESCE(NULLIF(TRIM("name"), ''), '~')) AS "sortKey"
+      FROM "MyContact"
+      WHERE "userId" = ${params.userId}::uuid
+        AND "deletedAt" IS NULL
+        ${searchSql}
+        ${cursorSql}
+      ORDER BY LOWER(COALESCE(NULLIF(TRIM("name"), ''), '~')) ASC, "id" ASC
+      LIMIT ${params.limit + 1}
+    `;
+  }
+
+  async findDeletedPage(params: {
+    userId: string;
+    cursor?: KeysetCursor;
+    limit: number;
+  }): Promise<MyContact[]> {
+    const cursorFilter: Prisma.MyContactWhereInput = params.cursor
+      ? {
+          OR: [
+            { deletedAt: { lt: params.cursor.timestamp } },
+            {
+              deletedAt: params.cursor.timestamp,
+              id: { lt: params.cursor.id },
+            },
+          ],
+        }
+      : {};
+
+    return prisma.myContact.findMany({
+      where: {
+        userId: params.userId,
+        deletedAt: { not: null },
+        ...cursorFilter,
+      },
+      orderBy: [{ deletedAt: 'desc' }, { id: 'desc' }],
+      take: params.limit + 1,
     });
   }
 

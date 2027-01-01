@@ -28,7 +28,9 @@ export const FilterChip: React.FC<FilterChipProps> = React.memo(
         </Text>
         {typeof badgeCount === 'number' && badgeCount > 0 ? (
           <View style={styles.badge}>
-            <Text style={styles.badgeText}>{badgeCount}</Text>
+            <Text style={styles.badgeText}>
+              {badgeCount >= 1000 ? '999+' : badgeCount}
+            </Text>
           </View>
         ) : null}
       </Pressable>

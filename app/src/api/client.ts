@@ -322,8 +322,19 @@ export async function deleteContactById(
   });
 }
 
-export async function getActiveContactsList(): Promise<{ contacts: ApiContactDto[] }> {
-  return apiRequest('/contacts', { method: 'GET' });
+export async function getActiveContactsList(params?: {
+  cursor?: string;
+  limit?: number;
+}): Promise<{
+  contacts: ApiContactDto[];
+  nextCursor?: string | null;
+  hasMore?: boolean;
+}> {
+  const search = new URLSearchParams();
+  if (params?.limit) search.set('limit', String(params.limit));
+  if (params?.cursor) search.set('cursor', params.cursor);
+  const qs = search.toString();
+  return apiRequest(`/contacts${qs ? `?${qs}` : ''}`, { method: 'GET' });
 }
 
 export async function pullContactsSync(params: {
@@ -377,6 +388,32 @@ export async function pullCallLogsSync(params: {
   if (params.cursor) search.set('cursor', params.cursor);
   const qs = search.toString();
   return apiRequest(`/call-logs/sync${qs ? `?${qs}` : ''}`, { method: 'GET' });
+}
+
+export async function fetchCallLogsHistoryPage(params: {
+  contactId?: string;
+  direction?: 'ALL' | 'MISSED';
+  includeManual?: boolean;
+  q?: string;
+  limit?: number;
+  cursor?: string;
+}): Promise<{
+  callLogs: ApiCallLogDto[];
+  items?: ApiCallLogDto[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  missedCount?: number;
+  serverTimestamp: string;
+}> {
+  const search = new URLSearchParams();
+  if (params.contactId) search.set('contactId', params.contactId);
+  if (params.direction) search.set('direction', params.direction);
+  if (params.includeManual) search.set('includeManual', 'true');
+  if (params.q && params.q.trim().length > 0) search.set('q', params.q.trim());
+  if (params.limit) search.set('limit', String(params.limit));
+  if (params.cursor) search.set('cursor', params.cursor);
+  const qs = search.toString();
+  return apiRequest(`/call-logs${qs ? `?${qs}` : ''}`, { method: 'GET' });
 }
 
 export async function pushNotesSync(

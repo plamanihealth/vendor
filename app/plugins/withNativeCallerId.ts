@@ -136,6 +136,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -1495,6 +1496,7 @@ function buildCallStateReceiverKt(packageName: string): string {
 
 import android.Manifest
 import android.content.BroadcastReceiver
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -1682,6 +1684,7 @@ function buildCallerIdModuleKt(packageName: string): string {
 import android.Manifest
 import android.app.Activity
 import android.app.role.RoleManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -2019,33 +2022,54 @@ class CallerIdModule(reactContext: ReactApplicationContext) :
         }
     }
 
-    private fun launchDialIntent(action: String, phoneNumber: String): Boolean {
-        val trimmed = phoneNumber.trim()
-        if (trimmed.isEmpty()) {
-            return false
+    private fun sanitizeDirectCallNumber(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.contains('*') || trimmed.contains('#')) {
+            return ""
         }
-        val intent = Intent(action, Uri.parse("tel:$trimmed")).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val cleaned = buildString {
+            for ((idx, ch) in trimmed.withIndex()) {
+                if (ch.isDigit()) {
+                    append(ch)
+                } else if (ch == '+' && idx == 0) {
+                    append(ch)
+                }
+            }
         }
-        return try {
-            reactApplicationContext.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
-        }
+        return if (cleaned.any { it.isDigit() }) cleaned else ""
     }
 
     @ReactMethod
     fun placeDirectCall(phoneNumber: String, promise: Promise) {
-        val trimmed = phoneNumber.trim()
-        if (trimmed.isEmpty()) {
+        val sanitized = sanitizeDirectCallNumber(phoneNumber)
+        if (sanitized.isEmpty()) {
             promise.resolve(false)
             return
         }
 
-        CallerIdOverlayManager.notePendingOutgoingDial(trimmed)
-        val started = launchDialIntent(Intent.ACTION_DIAL, trimmed)
-        promise.resolve(started)
+        if (!hasPermission(Manifest.permission.CALL_PHONE)) {
+            promise.resolve(false)
+            return
+        }
+
+        val intent = Intent(Intent.ACTION_CALL, Uri.fromParts("tel", sanitized, null))
+        try {
+            val activity = reactApplicationContext.currentActivity
+            if (activity != null) {
+                activity.startActivity(intent)
+            } else {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                reactApplicationContext.startActivity(intent)
+            }
+            CallerIdOverlayManager.notePendingOutgoingDial(sanitized)
+            promise.resolve(true)
+        } catch (_: SecurityException) {
+            promise.resolve(false)
+        } catch (_: ActivityNotFoundException) {
+            promise.resolve(false)
+        } catch (_: Exception) {
+            promise.resolve(false)
+        }
     }
 
     private fun isNotificationsPermissionGranted(): Boolean {
@@ -2150,6 +2174,7 @@ function buildFollowUpAlarmSchedulerKt(packageName: string): string {
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -2470,6 +2495,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -2581,6 +2607,7 @@ function buildFollowUpBootReceiverKt(packageName: string): string {
 
 import android.app.AlarmManager
 import android.content.BroadcastReceiver
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -2972,6 +2999,28 @@ const withAndroidCallerId: ConfigPlugin = (config) => {
       manifest,
       'android.permission.READ_CALL_LOG'
     );
+    AndroidConfig.Permissions.ensurePermission(
+      manifest,
+      'android.permission.CALL_PHONE'
+    );
+    const existingFeatures = (manifest as {
+      'uses-feature'?: Array<{ $: Record<string, string> }>;
+    })['uses-feature'] ?? [];
+    if (
+      !existingFeatures.some(
+        (feat) => feat.$?.['android:name'] === 'android.hardware.telephony'
+      )
+    ) {
+      existingFeatures.push({
+        $: {
+          'android:name': 'android.hardware.telephony',
+          'android:required': 'false',
+        },
+      });
+      (manifest as {
+        'uses-feature'?: Array<{ $: Record<string, string> }>;
+      })['uses-feature'] = existingFeatures;
+    }
     AndroidConfig.Permissions.ensurePermission(
       manifest,
       'android.permission.SYSTEM_ALERT_WINDOW'

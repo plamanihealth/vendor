@@ -25,8 +25,10 @@ export interface CallLogSyncPushResult {
 
 export interface CallLogPageResult {
   callLogs: SerializedCallLog[];
+  items?: SerializedCallLog[];
   nextCursor: string | null;
   hasMore: boolean;
+  missedCount?: number;
   serverTimestamp: string;
 }
 
@@ -177,13 +179,20 @@ export class CallLogService {
   ): Promise<CallLogPageResult> {
     const cursor = query.cursor ? decodeCursor(query.cursor) : undefined;
 
-    const rows = await callLogRepository.findHistoryPage({
-      userId,
-      contactId: query.contactId,
-      onlyMissed: query.direction === 'MISSED',
-      cursor,
-      limit: query.limit,
-    });
+    const [rows, missedCount] = await Promise.all([
+      callLogRepository.findHistoryPage({
+        userId,
+        contactId: query.contactId,
+        onlyMissed: query.direction === 'MISSED',
+        includeManual: query.includeManual === 'true',
+        q: query.q,
+        cursor,
+        limit: query.limit,
+      }),
+      query.cursor || query.contactId
+        ? Promise.resolve(undefined)
+        : callLogRepository.countBoundedMissed(userId),
+    ]);
 
     const slice = buildKeysetSlice(
       rows,
@@ -194,8 +203,10 @@ export class CallLogService {
 
     return {
       callLogs: slice.items,
+      items: slice.items,
       nextCursor: slice.nextCursor,
       hasMore: slice.hasMore,
+      ...(missedCount !== undefined ? { missedCount } : {}),
       serverTimestamp: slice.serverTimestamp,
     };
   }

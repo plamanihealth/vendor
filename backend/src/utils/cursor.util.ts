@@ -7,8 +7,18 @@ export interface KeysetCursor {
   id: string;
 }
 
+export interface StringKeysetCursor {
+  sortKey: string;
+  id: string;
+}
+
 const cursorPayloadSchema = z.object({
   ts: z.string().datetime(),
+  id: z.string().uuid(),
+});
+
+const stringCursorPayloadSchema = z.object({
+  k: z.string(),
   id: z.string().uuid(),
 });
 
@@ -24,6 +34,13 @@ export function encodeCursor(timestamp: Date, id: string): string {
 }
 
 /**
+ * Encodes a composite `(sortKey, id)` alphabetical keyset cursor into Base64url.
+ */
+export function encodeStringCursor(sortKey: string, id: string): string {
+  return Buffer.from(JSON.stringify({ k: sortKey, id }), 'utf8').toString('base64url');
+}
+
+/**
  * Decodes and validates a Base64url keyset cursor back into `(timestamp, id)`.
  */
 export function decodeCursor(cursor: string): KeysetCursor {
@@ -36,6 +53,29 @@ export function decodeCursor(cursor: string): KeysetCursor {
     }
     return {
       timestamp: new Date(validated.data.ts),
+      id: validated.data.id,
+    };
+  } catch (error) {
+    if (error instanceof BadRequestError) {
+      throw error;
+    }
+    throw new BadRequestError('Invalid pagination cursor');
+  }
+}
+
+/**
+ * Decodes a Base64url alphabetical `(sortKey, id)` cursor.
+ */
+export function decodeStringCursor(cursor: string): StringKeysetCursor {
+  try {
+    const raw = Buffer.from(cursor, 'base64url').toString('utf8');
+    const parsedJson: unknown = JSON.parse(raw);
+    const validated = stringCursorPayloadSchema.safeParse(parsedJson);
+    if (!validated.success) {
+      throw new BadRequestError('Invalid pagination cursor');
+    }
+    return {
+      sortKey: validated.data.k,
       id: validated.data.id,
     };
   } catch (error) {

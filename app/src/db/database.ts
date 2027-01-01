@@ -80,6 +80,8 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       ON my_contacts(phone_int64);
     CREATE INDEX IF NOT EXISTS idx_my_contacts_active
       ON my_contacts(deleted_at, name);
+    CREATE INDEX IF NOT EXISTS idx_my_contacts_user_sort_id
+      ON my_contacts(user_id, deleted_at, LOWER(COALESCE(NULLIF(TRIM(name), ''), '~')) ASC, id ASC);
 
     CREATE TABLE IF NOT EXISTS call_logs (
       id TEXT PRIMARY KEY NOT NULL,
@@ -211,6 +213,13 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       WHERE os_call_key IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_call_logs_contact
       ON call_logs(contact_id, called_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_call_logs_recents
+      ON call_logs(user_id, deleted_at, called_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_call_logs_missed
+      ON call_logs(user_id, called_at DESC, id DESC)
+      WHERE deleted_at IS NULL AND direction = 'MISSED';
+    CREATE INDEX IF NOT EXISTS idx_call_logs_contact_page
+      ON call_logs(user_id, contact_id, deleted_at, called_at DESC, id DESC);
   `);
 
   if (await tableExists(db, 'vendor_notes')) {
@@ -241,6 +250,12 @@ async function openAndInitializeDatabase(): Promise<SQLite.SQLiteDatabase> {
       ON contact_notes(contact_id, noted_at DESC);
     CREATE INDEX IF NOT EXISTS idx_contact_notes_followup
       ON contact_notes(user_id, deleted_at, follow_up_status, follow_up_at);
+    CREATE INDEX IF NOT EXISTS idx_contact_notes_followup_active
+      ON contact_notes(user_id, follow_up_at ASC, id ASC)
+      WHERE deleted_at IS NULL AND follow_up_status = 'PENDING' AND follow_up_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_contact_notes_followup_past
+      ON contact_notes(user_id, updated_at DESC, id DESC)
+      WHERE deleted_at IS NULL AND follow_up_status = 'DONE';
   `);
 
   await db.execAsync(`

@@ -14,8 +14,8 @@ import {
 } from 'react-native';
 import { z } from 'zod';
 
+import { contactRepo } from '../../db/contactRepo';
 import type { CreateContactInput } from '../../models/Vendor';
-import { useVendorStore } from '../../store/useVendorStore';
 import { theme } from '../../theme/theme';
 import { normalizePhoneNumber } from '../../utils/phoneNormalizer';
 import { AppButton } from '../ui/AppButton';
@@ -91,13 +91,10 @@ export const AddVendorDialog: React.FC<AddVendorDialogProps> = React.memo(
     const onSubmit = async (values: VendorFormValues): Promise<void> => {
       const normalized = normalizePhoneNumber(values.phone);
       if (normalized.int64String) {
-        const existingContacts = useVendorStore.getState().contacts;
-        const duplicate = existingContacts.find(
-          (item) =>
-            item.phoneInt64 === normalized.int64String &&
-            (!isEdit || item.id !== vendorId)
+        const duplicate = await contactRepo.findContactByPhoneInt64(
+          normalized.int64String
         );
-        if (duplicate) {
+        if (duplicate && (!isEdit || duplicate.id !== vendorId)) {
           setError('phone', {
             type: 'manual',
             message: `This phone number is already saved for ${duplicate.name}.`,

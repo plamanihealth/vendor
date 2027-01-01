@@ -5,6 +5,7 @@ import { requireUserId } from '../../common/middleware/auth.middleware';
 import type {
   ContactDeltaPullQuery,
   ContactIdParam,
+  ContactListQuery,
   ContactSyncPushBody,
 } from './contact.schema';
 import { contactService } from './contact.service';
@@ -12,6 +13,16 @@ import { contactService } from './contact.service';
 export const listContacts = asyncHandler(
   async (req: Request, res: Response): Promise<void> => {
     const userId = requireUserId(req);
+    const query = (req.validated?.query ?? {}) as ContactListQuery;
+    if (
+      query.cursor !== undefined ||
+      query.limit !== undefined ||
+      (query.q !== undefined && query.q.length > 0)
+    ) {
+      const page = await contactService.listActiveContactsPage(userId, query);
+      sendSuccess(res, page);
+      return;
+    }
     const contacts = await contactService.listActiveContacts(userId);
     sendSuccess(res, { contacts });
   }
@@ -20,6 +31,12 @@ export const listContacts = asyncHandler(
 export const listDeletedContacts = asyncHandler(
   async (req: Request, res: Response): Promise<void> => {
     const userId = requireUserId(req);
+    const query = (req.validated?.query ?? {}) as ContactListQuery;
+    if (query.cursor !== undefined || query.limit !== undefined) {
+      const page = await contactService.listDeletedContactsPage(userId, query);
+      sendSuccess(res, page);
+      return;
+    }
     const contacts = await contactService.listDeletedContacts(userId);
     sendSuccess(res, { contacts });
   }

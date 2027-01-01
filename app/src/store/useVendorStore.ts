@@ -6,8 +6,6 @@ import { noteRepo } from '../db/noteRepo';
 import { getPendingOutboxCount } from '../db/outboxRepo';
 import type {
   CallDirection,
-  CallLogEntry,
-  CallLogNote,
   FollowUpStatus,
 } from '../models/CallLog';
 import type { CreateContactInput, MyContact, UpdateContactInput } from '../models/Vendor';
@@ -36,20 +34,6 @@ function enqueueFollowUpAlarmTask<T>(
 
 function normalizeResolvedContactName(name?: string | null): string {
   return (name ?? '').replace(/\s+/g, ' ').trim();
-}
-
-function resolveContactNameFromList(
-  contacts: MyContact[],
-  contactId: string | null | undefined
-): string {
-  if (!contactId) {
-    return '';
-  }
-  const match = contacts.find((c) => c.id === contactId);
-  if (!match) {
-    return '';
-  }
-  return mergeContactWithOwnerProfile(match).name;
 }
 
 function buildFollowUpAlarmContent(
@@ -126,18 +110,18 @@ export interface RecordContactCallInput {
 interface ContactStoreState {
   contacts: MyContact[];
   deletedContacts: MyContact[];
-  callLogsByContact: Record<string, CallLogEntry[]>;
-  notesByContact: Record<string, CallLogNote[]>;
-  standaloneNotes: CallLogNote[];
+  dataVersion: number;
   searchQuery: string;
   activeFilter: ContactFilter;
   isHydrating: boolean;
   isSyncing: boolean;
   pendingSyncCount: number;
+  initialSyncMessage: string | null;
   setSearchQuery: (query: string) => void;
   setActiveFilter: (filter: ContactFilter) => void;
   setSyncStatus: (isSyncing: boolean, pendingCount?: number) => void;
   setPendingSyncCount: (count: number) => void;
+  setInitialSyncMessage: (message: string | null) => void;
   hydrateFromDatabase: () => Promise<void>;
   refreshFromBackend: () => Promise<boolean>;
   resetStore: () => void;
@@ -192,14 +176,13 @@ function getCurrentUserId(): string {
 export const useVendorStore = create<ContactStoreState>((set, get) => ({
   contacts: [],
   deletedContacts: [],
-  callLogsByContact: {},
-  notesByContact: {},
-  standaloneNotes: [],
+  dataVersion: 0,
   searchQuery: '',
   activeFilter: 'All',
   isHydrating: false,
   isSyncing: false,
   pendingSyncCount: 0,
+  initialSyncMessage: null,
 
   setSearchQuery: (query) => {
     set({ searchQuery: query });
@@ -220,15 +203,16 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     set({ pendingSyncCount: count });
   },
 
+  setInitialSyncMessage: (message) => {
+    set({ initialSyncMessage: message });
+  },
+
   hydrateFromDatabase: async () => {
     const userId = getCurrentUserId();
     if (!userId) {
       set({
         contacts: [],
         deletedContacts: [],
-        callLogsByContact: {},
-        notesByContact: {},
-        standaloneNotes: [],
         pendingSyncCount: 0,
         isHydrating: false,
       });
@@ -237,17 +221,16 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
 
     set({ isHydrating: true });
     try {
+      const nowIso = new Date().toISOString();
       const [
-        contacts,
+        firstContactsPage,
         deletedContacts,
-        callLogsByContact,
-        notesSnapshot,
+        upcomingAlarms,
         pendingSyncCount,
       ] = await Promise.all([
-        contactRepo.getActiveContacts(userId),
+        contactRepo.getContactsPage({ userId, limit: 50 }),
         contactRepo.getSoftDeletedContacts(userId),
-        callLogRepo.getActiveCallLogsByContactMap(userId),
-        noteRepo.getActiveNotesSnapshot(userId),
+        noteRepo.getPendingFutureAlarms(userId, nowIso, 100),
         getPendingOutboxCount(),
       ]);
 
@@ -256,91 +239,19 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
         return;
       }
 
-      const { notesByContact, standaloneNotes } = notesSnapshot;
-      const activeContactNameById = new Map<string, string>();
-      for (const contact of contacts) {
-        activeContactNameById.set(
-          contact.id,
-          mergeContactWithOwnerProfile(contact).name
-        );
-      }
-
-      const nowMs = Date.now();
-      const alarmsToSchedule: Array<{
-        noteId: string;
-        contactName: string;
-        noteText: string;
-        followUpAt: string;
-      }> = [];
-      const alarmsToCancel: string[] = [];
-
-      for (const [contactId, notes] of Object.entries(notesByContact)) {
-        const contactName = activeContactNameById.get(contactId);
-        const isActiveContact = contactName !== undefined;
-        for (const note of notes) {
-          const followUpMs = note.followUpAt
-            ? new Date(note.followUpAt).getTime()
-            : Number.NaN;
-          if (
-            isActiveContact &&
-            note.deletedAt === null &&
-            note.followUpStatus === 'PENDING' &&
-            note.followUpAt &&
-            Number.isFinite(followUpMs) &&
-            followUpMs > nowMs
-          ) {
-            alarmsToSchedule.push({
-              noteId: note.id,
-              contactName,
-              noteText: note.text,
-              followUpAt: note.followUpAt,
-            });
-          } else if (note.followUpAt) {
-            alarmsToCancel.push(note.id);
-          }
-        }
-      }
-
-      for (const note of standaloneNotes) {
-        const followUpMs = note.followUpAt
-          ? new Date(note.followUpAt).getTime()
-          : Number.NaN;
-        if (
-          note.deletedAt === null &&
-          note.followUpStatus === 'PENDING' &&
-          note.followUpAt &&
-          Number.isFinite(followUpMs) &&
-          followUpMs > nowMs
-        ) {
-          alarmsToSchedule.push({
-            noteId: note.id,
-            contactName: '',
-            noteText: note.text,
-            followUpAt: note.followUpAt,
-          });
-        } else if (note.followUpAt) {
-          alarmsToCancel.push(note.id);
-        }
-      }
-
-      set({
-        contacts,
+      set((state) => ({
+        contacts: firstContactsPage.items,
         deletedContacts,
-        callLogsByContact,
-        notesByContact,
-        standaloneNotes,
         pendingSyncCount,
+        dataVersion: state.dataVersion + 1,
         isHydrating: false,
-      });
+      }));
 
       void CallerIdBridge.syncDirectory();
 
-      if (alarmsToCancel.length > 0) {
-        void cancelFollowUpAlarms(alarmsToCancel);
-      }
-      if (alarmsToSchedule.length > 0) {
+      if (upcomingAlarms.length > 0) {
         void Promise.allSettled(
-          alarmsToSchedule.map((item) =>
+          upcomingAlarms.map((item) =>
             syncNoteFollowUpAlarm({
               noteId: item.noteId,
               contactName: item.contactName,
@@ -369,18 +280,17 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
   },
 
   resetStore: () => {
-    set({
+    set((state) => ({
       contacts: [],
       deletedContacts: [],
-      callLogsByContact: {},
-      notesByContact: {},
-      standaloneNotes: [],
+      dataVersion: state.dataVersion + 1,
       searchQuery: '',
       activeFilter: 'All',
       isHydrating: false,
       isSyncing: false,
       pendingSyncCount: 0,
-    });
+      initialSyncMessage: null,
+    }));
   },
 
   addContact: async (input) => {
@@ -396,8 +306,10 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
   },
 
   updateContact: async (contactId, input) => {
+    const userId = getCurrentUserId();
+    const prevContact = await contactRepo.getContactById(userId, contactId);
     const prevContactName = normalizeResolvedContactName(
-      resolveContactNameFromList(get().contacts, contactId)
+      prevContact ? mergeContactWithOwnerProfile(prevContact).name : ''
     );
     const updatedContact = await contactRepo.updateContactLocally(contactId, input);
     if (!updatedContact) {
@@ -407,29 +319,25 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     await get().hydrateFromDatabase();
     void SyncManager.syncNow();
 
+    const nextContact = await contactRepo.getContactById(userId, contactId);
     const nextContactName = normalizeResolvedContactName(
-      resolveContactNameFromList(get().contacts, contactId) ||
-        mergeContactWithOwnerProfile(updatedContact).name
+      mergeContactWithOwnerProfile(nextContact ?? updatedContact).name
     );
     if (prevContactName !== nextContactName) {
-      const contactNotes = get().notesByContact[contactId] ?? [];
-      const futurePendingNotes = contactNotes.filter(
-        (n) =>
-          n.deletedAt === null &&
-          n.followUpStatus === 'PENDING' &&
-          Boolean(n.followUpAt) &&
-          new Date(n.followUpAt as string).getTime() > Date.now()
+      const futurePendingNotes = await noteRepo.getPendingFutureAlarmsForContact(
+        contactId,
+        new Date().toISOString()
       );
       if (futurePendingNotes.length > 0) {
         void Promise.allSettled(
           futurePendingNotes.map((note) =>
             syncNoteFollowUpAlarm({
-              noteId: note.id,
+              noteId: note.noteId,
               contactName: nextContactName,
-              noteText: note.text,
+              noteText: note.noteText,
               followUpAt: note.followUpAt,
-              followUpStatus: note.followUpStatus,
-              deletedAt: note.deletedAt,
+              followUpStatus: 'PENDING',
+              deletedAt: null,
             })
           )
         );
@@ -443,9 +351,7 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     if (contactIds.length === 0) {
       return;
     }
-    const noteIdsToCancel = contactIds.flatMap((id) =>
-      (get().notesByContact[id] ?? []).map((note) => note.id)
-    );
+    const noteIdsToCancel = await noteRepo.getActiveNoteIdsForContacts(contactIds);
     await contactRepo.softDeleteContactsLocally(contactIds);
     await cancelFollowUpAlarms(noteIdsToCancel);
     await get().hydrateFromDatabase();
@@ -465,9 +371,7 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     if (contactIds.length === 0) {
       return;
     }
-    const noteIdsToCancel = contactIds.flatMap((id) =>
-      (get().notesByContact[id] ?? []).map((note) => note.id)
-    );
+    const noteIdsToCancel = await noteRepo.getActiveNoteIdsForContacts(contactIds);
     await contactRepo.permanentlyDeleteContactsLocally(contactIds);
     await cancelFollowUpAlarms(noteIdsToCancel);
     await get().hydrateFromDatabase();
@@ -502,9 +406,7 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
   },
 
   clearContactCallLogs: async (contactId) => {
-    const noteIdsToCancel = (get().notesByContact[contactId] ?? []).map(
-      (note) => note.id
-    );
+    const noteIdsToCancel = await noteRepo.getActiveNoteIdsForContacts([contactId]);
     const deletedCount = await callLogRepo.softDeleteContactCallLogsLocally(contactId);
     await cancelFollowUpAlarms(noteIdsToCancel);
     await get().hydrateFromDatabase();
@@ -534,7 +436,10 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     });
 
     if (createdNote && followUpAt) {
-      const contactName = resolveContactNameFromList(get().contacts, contactId);
+      const contact = await contactRepo.getContactById(userId, contactId);
+      const contactName = contact
+        ? mergeContactWithOwnerProfile(contact).name
+        : '';
       await syncNoteFollowUpAlarm({
         noteId: createdNote.id,
         contactName,
@@ -574,7 +479,10 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
     });
 
     if (createdNote && followUpAt) {
-      const contactName = resolveContactNameFromList(get().contacts, contactId);
+      const contact = await contactRepo.getContactById(userId, contactId);
+      const contactName = contact
+        ? mergeContactWithOwnerProfile(contact).name
+        : '';
       await syncNoteFollowUpAlarm({
         noteId: createdNote.id,
         contactName,
@@ -632,10 +540,7 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
       return;
     }
 
-    const existingPool = contactId
-      ? (get().notesByContact[contactId] ?? [])
-      : get().standaloneNotes;
-    const existingNote = existingPool.find((n) => n.id === noteId);
+    const existingNote = await noteRepo.getNoteMetaById(noteId);
     const prevFollowUpAt = existingNote?.followUpAt ?? null;
     const prevStatus = existingNote?.followUpStatus ?? null;
     const resolvedContactId = existingNote?.contactId ?? contactId ?? null;
@@ -654,10 +559,12 @@ export const useVendorStore = create<ContactStoreState>((set, get) => ({
         : resolvedFollowUpAt
           ? (prevStatus ?? 'PENDING')
           : null;
-    const contactName = resolveContactNameFromList(
-      get().contacts,
-      resolvedContactId
-    );
+    const resolvedContact = resolvedContactId
+      ? await contactRepo.getContactById(getCurrentUserId(), resolvedContactId)
+      : null;
+    const contactName = resolvedContact
+      ? mergeContactWithOwnerProfile(resolvedContact).name
+      : '';
 
     await syncNoteFollowUpAlarm({
       noteId,

@@ -13,7 +13,11 @@ import {
 import { callLogRepository } from '../callLogs/callLog.repository';
 import { contactRepository } from '../contacts/contact.repository';
 import { noteRepository } from './note.repository';
-import type { NoteDeltaPullQuery, NoteSyncPushBody } from './note.schema';
+import type {
+  FollowUpListQuery,
+  NoteDeltaPullQuery,
+  NoteSyncPushBody,
+} from './note.schema';
 
 export interface NoteSyncPushResult {
   appliedMutationIds: string[];
@@ -184,6 +188,50 @@ export class NoteService {
 
     return {
       notes: slice.items,
+      nextCursor: slice.nextCursor,
+      hasMore: slice.hasMore,
+      serverTimestamp: slice.serverTimestamp,
+    };
+  }
+
+  async listFollowUpsPage(
+    userId: string,
+    query: FollowUpListQuery
+  ): Promise<{
+    followUps: SerializedContactNote[];
+    items: SerializedContactNote[];
+    activeBadgeCount?: number;
+    nextCursor: string | null;
+    hasMore: boolean;
+    serverTimestamp: string;
+  }> {
+    const cursor = query.cursor ? decodeCursor(query.cursor) : undefined;
+    const [rows, activeBadgeCount] = await Promise.all([
+      noteRepository.findFollowUpsPage({
+        userId,
+        segment: query.segment,
+        cursor,
+        limit: query.limit,
+      }),
+      query.cursor
+        ? Promise.resolve(undefined)
+        : noteRepository.countBoundedActiveFollowUps(userId),
+    ]);
+
+    const slice = buildKeysetSlice(
+      rows,
+      query.limit,
+      (row) =>
+        query.segment === 'active'
+          ? (row.followUpAt ?? row.notedAt)
+          : row.updatedAt,
+      serializeContactNote
+    );
+
+    return {
+      followUps: slice.items,
+      items: slice.items,
+      ...(activeBadgeCount !== undefined ? { activeBadgeCount } : {}),
       nextCursor: slice.nextCursor,
       hasMore: slice.hasMore,
       serverTimestamp: slice.serverTimestamp,

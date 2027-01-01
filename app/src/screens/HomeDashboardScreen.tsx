@@ -1,7 +1,11 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { FlashList, type ListRenderItem } from '@shopify/flash-list';
-import React, { useCallback } from 'react';
+import {
+  FlashList,
+  type FlashListRef,
+  type ListRenderItem,
+} from '@shopify/flash-list';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { ScreenWrapper } from '../components/layout/ScreenWrapper';
@@ -48,15 +52,19 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
     followUpDialogState,
     isSyncing,
     pendingSyncCount,
+    initialSyncMessage,
     isRefreshing,
     callerIdStatus,
     toastMessage,
+    scrollResetToken,
     setActiveTab,
     setFollowUpSegment,
     setSearchQuery,
     clearSearch,
     setActiveFilter,
     loadMoreRecents,
+    loadMoreContacts,
+    loadMoreFollowUps,
     handleRefresh,
     handleAllowCallerId,
     handleClearAllCallLogs,
@@ -220,6 +228,12 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
   const getItemType = useCallback((item: HomeListRow) => item.type, []);
   const keyExtractor = useCallback((item: HomeListRow) => item.id, []);
 
+  const flashListRef = useRef<FlashListRef<HomeListRow>>(null);
+
+  useEffect(() => {
+    flashListRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [activeTab, scrollResetToken]);
+
   const activeRows =
     activeTab === 'recents'
       ? recentsRows
@@ -234,7 +248,7 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
   return (
     <ScreenWrapper backgroundColor={theme.colors.surfaceCard} edges={['top', 'bottom']}>
       {showContextualBar ? (
-        <View style={styles.selectionHeader}>
+        <View collapsable={false} style={styles.selectionHeader}>
           <View style={styles.selectionLeft}>
             <Pressable
               accessibilityRole="button"
@@ -276,7 +290,7 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
           </View>
         </View>
       ) : (
-        <View style={styles.header}>
+        <View collapsable={false} style={styles.header}>
           <View style={styles.brandRow}>
             <PlamaniLogo size={32} />
             <Text style={styles.brandTitle}>Plamani</Text>
@@ -305,7 +319,7 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
         </View>
       )}
 
-      <View style={styles.searchSection}>
+      <View collapsable={false} style={styles.searchSection}>
         {activeTab !== 'followUps' ? (
           <View style={styles.searchBox}>
             <MaterialIcons
@@ -493,15 +507,24 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
             }}
           />
         ) : null}
+
+        {initialSyncMessage ? (
+          <View style={styles.initialSyncPill}>
+            <Text style={styles.initialSyncText}>{initialSyncMessage}</Text>
+          </View>
+        ) : null}
       </View>
 
       <View
+        collapsable={false}
         style={[
           styles.listContainer,
           activeTab === 'followUps' && styles.listContainerFollowUps,
         ]}
       >
         <FlashList
+          key={activeTab}
+          ref={flashListRef}
           data={activeRows}
           extraData={{
             isSelectionMode,
@@ -513,11 +536,19 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
           renderItem={renderItem}
           getItemType={getItemType}
           keyExtractor={keyExtractor}
+          maintainVisibleContentPosition={{ disabled: true }}
+          keyboardShouldPersistTaps="handled"
           refreshing={isRefreshing}
           onRefresh={() => {
             void handleRefresh();
           }}
-          onEndReached={activeTab === 'recents' ? loadMoreRecents : undefined}
+          onEndReached={
+            activeTab === 'recents'
+              ? loadMoreRecents
+              : activeTab === 'contacts'
+                ? loadMoreContacts
+                : loadMoreFollowUps
+          }
           onEndReachedThreshold={0.4}
           contentContainerStyle={[
             styles.listContent,
@@ -655,7 +686,7 @@ export const HomeDashboardScreen: React.FC<Props> = ({ navigation }) => {
             {activeFollowUpCount > 0 ? (
               <View style={styles.tabBadge}>
                 <Text style={styles.tabBadgeText}>
-                  {activeFollowUpCount > 99 ? '99+' : activeFollowUpCount}
+                  {activeFollowUpCount >= 1000 ? '999+' : activeFollowUpCount}
                 </Text>
               </View>
             ) : null}
@@ -703,6 +734,7 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.surfaceCard,
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.surfaceSubtle,
+    zIndex: 3,
   },
   selectionHeader: {
     height: 64,
@@ -713,6 +745,7 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.actionBlueTint,
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
+    zIndex: 3,
   },
   selectionLeft: {
     flexDirection: 'row',
@@ -779,6 +812,7 @@ const styles = StyleSheet.create({
     paddingBottom: theme.spacing.gutterSm,
     gap: theme.spacing.gutterSm,
     backgroundColor: theme.colors.surfaceCard,
+    zIndex: 2,
   },
   searchBox: {
     height: 44,
@@ -926,13 +960,29 @@ const styles = StyleSheet.create({
   },
   listContainer: {
     flex: 1,
+    minHeight: 0,
     position: 'relative',
+    overflow: 'hidden',
+    zIndex: 1,
+  },
+  initialSyncPill: {
+    alignSelf: 'flex-start',
+    backgroundColor: theme.colors.actionBlueTint,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: theme.radii.full,
+  },
+  initialSyncText: {
+    ...theme.typography.labelSm,
+    color: theme.colors.royalBlue,
+    fontWeight: '600',
   },
   listContainerFollowUps: {
     backgroundColor: theme.colors.surface,
   },
   listContent: {
     paddingHorizontal: theme.spacing.margin,
+    paddingTop: theme.spacing.spaceXs,
     paddingBottom: 96,
   },
   listContentFollowUps: {

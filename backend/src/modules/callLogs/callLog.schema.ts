@@ -28,7 +28,9 @@ export type CallLogDeltaPullQuery = z.infer<typeof callLogDeltaPullQuerySchema>;
 export const callLogHistoryQuerySchema = z.object({
   contactId: uuidSchema.optional(),
   direction: z.enum(['ALL', 'MISSED']).default('ALL'),
-  limit: z.coerce.number().int().min(1).max(100).default(50),
+  includeManual: z.enum(['true', 'false']).optional(),
+  q: z.string().trim().max(120).optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(50),
   cursor: z.string().min(1).optional(),
 });
 

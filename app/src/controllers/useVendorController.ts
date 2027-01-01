@@ -2,9 +2,14 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 
+import { fetchCallLogsHistoryPage } from '../api/client';
 import type { PopoverAnchorRect } from '../components/PopoverMenu';
+import { type CallLogCursor, callLogRepo } from '../db/callLogRepo';
+import { contactRepo } from '../db/contactRepo';
+import { getSyncMeta } from '../db/database';
 import type { CallLogEntry, CallLogNote } from '../models/CallLog';
 import type { DateGroup, MyContact, UpdateContactInput } from '../models/Vendor';
+import { useAuthStore } from '../store/useAuthStore';
 import { useVendorStore } from '../store/useVendorStore';
 import { SyncManager } from '../sync/SyncManager';
 import {
@@ -40,6 +45,17 @@ export interface NoteOptionsTarget {
   anchorRect: PopoverAnchorRect;
 }
 
+function encodeBackendKeysetCursor(tsIso: string, id: string): string {
+  const payload = JSON.stringify({
+    ts: new Date(tsIso).toISOString(),
+    id,
+  });
+  return btoa(payload)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
 const DESCENDING_GROUP_ORDER: readonly DateGroup[] = [
   'TODAY',
   'YESTERDAY',
@@ -64,6 +80,9 @@ export interface VendorControllerResult {
   groupedLogs: GroupedCallLogs[];
   hasCallLogs: boolean;
   hasChatLogs: boolean;
+  hasMoreLogs: boolean;
+  isLoadingOlderLogs: boolean;
+  loadOlderLogs: () => void;
   isEditVendorVisible: boolean;
   isClearDialogVisible: boolean;
   noteDialogState: NoteDialogState | null;
@@ -96,8 +115,9 @@ export interface VendorControllerResult {
 }
 
 export function useVendorController(contactId: string): VendorControllerResult {
+  const userId = useAuthStore((state) => state.user.id);
   const contacts = useVendorStore((state) => state.contacts);
-  const callLogsMap = useVendorStore((state) => state.callLogsByContact);
+  const dataVersion = useVendorStore((state) => state.dataVersion);
   const updateContact = useVendorStore((state) => state.updateContact);
   const deleteContacts = useVendorStore((state) => state.deleteContacts);
   const clearContactEmptyCallLogs = useVendorStore(
@@ -144,44 +164,184 @@ export function useVendorController(contactId: string): VendorControllerResult {
     }, [])
   );
 
-  const rawVendor = useMemo(
+  const rawFromList = useMemo(
     () => contacts.find((item) => item.id === contactId),
     [contacts, contactId]
   );
+
+  const [fallbackRawVendor, setFallbackRawVendor] = useState<MyContact | undefined>(
+    undefined
+  );
+  const [timelineEntries, setTimelineEntries] = useState<CallLogEntry[]>([]);
+  const [timelineCursor, setTimelineCursor] = useState<CallLogCursor | null>(null);
+  const [localHasMore, setLocalHasMore] = useState(false);
+  const [serverCursor, setServerCursor] = useState<string | null>(null);
+  const [serverHasMore, setServerHasMore] = useState(false);
+  const [isLoadingOlderLogs, setIsLoadingOlderLogs] = useState(false);
+  const [hasCallLogs, setHasCallLogs] = useState(false);
+  const [hasChatLogs, setHasChatLogs] = useState(false);
+
+  useEffect(() => {
+    if (!userId || rawFromList) {
+      return;
+    }
+    let cancelled = false;
+    void contactRepo.getContactById(userId, contactId).then((found) => {
+      if (!cancelled && found) {
+        setFallbackRawVendor(found);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [contactId, dataVersion, rawFromList, userId]);
+
+  const rawVendor = rawFromList ?? fallbackRawVendor;
 
   const vendor = useMemo(
     () => (rawVendor ? mergeContactWithOwnerProfile(rawVendor) : undefined),
     [rawVendor]
   );
 
-  const allLogs = useMemo(() => {
-    const raw = callLogsMap[contactId] ?? [];
-    return raw
+  useEffect(() => {
+    if (!userId) {
+      setTimelineEntries([]);
+      setTimelineCursor(null);
+      setLocalHasMore(false);
+      setHasCallLogs(false);
+      setHasChatLogs(false);
+      return;
+    }
+    let cancelled = false;
+    const loadFirstPage = async () => {
+      const [page, flags, globalOldestCursor] = await Promise.all([
+        callLogRepo.getContactTimelinePage({
+          userId,
+          contactId,
+          onlyWithNotes: historyFilter === 'chat',
+          limit: 50,
+        }),
+        callLogRepo.getContactTimelineFlags(userId, contactId),
+        getSyncMeta('call_logs_oldest_cursor'),
+      ]);
+      if (cancelled) {
+        return;
+      }
+      setTimelineEntries(page.items);
+      setTimelineCursor(page.nextCursor);
+      setLocalHasMore(page.hasMore);
+      setServerCursor(null);
+      setServerHasMore(Boolean(globalOldestCursor));
+      setHasCallLogs(flags.hasCallLogs);
+      setHasChatLogs(flags.hasChatLogs);
+    };
+    void loadFirstPage();
+    return () => {
+      cancelled = true;
+    };
+  }, [contactId, dataVersion, historyFilter, userId]);
+
+  const loadOlderLogs = useCallback(() => {
+    if (!userId || isLoadingOlderLogs) {
+      return;
+    }
+    if (localHasMore && timelineCursor) {
+      setIsLoadingOlderLogs(true);
+      void callLogRepo
+        .getContactTimelinePage({
+          userId,
+          contactId,
+          onlyWithNotes: historyFilter === 'chat',
+          cursor: timelineCursor,
+          limit: 50,
+        })
+        .then((page) => {
+          setTimelineEntries((prev) => {
+            const byId = new Map(prev.map((e) => [e.id, e]));
+            for (const entry of page.items) {
+              byId.set(entry.id, entry);
+            }
+            return Array.from(byId.values());
+          });
+          setTimelineCursor(page.nextCursor);
+          setLocalHasMore(page.hasMore);
+        })
+        .finally(() => {
+          setIsLoadingOlderLogs(false);
+        });
+      return;
+    }
+
+    if (serverHasMore) {
+      setIsLoadingOlderLogs(true);
+      const oldestLoaded = timelineEntries[timelineEntries.length - 1];
+      const cursorToUse =
+        serverCursor ??
+        (oldestLoaded?.calledAt
+          ? encodeBackendKeysetCursor(oldestLoaded.calledAt, oldestLoaded.id)
+          : undefined);
+
+      void fetchCallLogsHistoryPage({
+        contactId,
+        cursor: cursorToUse,
+        limit: 50,
+      })
+        .then(async (res) => {
+          await callLogRepo.upsertCallLogsFromServer(res.callLogs);
+          setServerCursor(res.nextCursor);
+          setServerHasMore(res.hasMore && Boolean(res.nextCursor));
+          if (res.callLogs.length > 0) {
+            const page = await callLogRepo.getContactTimelinePage({
+              userId,
+              contactId,
+              onlyWithNotes: historyFilter === 'chat',
+              cursor: timelineCursor,
+              limit: 50,
+            });
+            setTimelineEntries((prev) => {
+              const byId = new Map(prev.map((e) => [e.id, e]));
+              for (const entry of page.items) {
+                byId.set(entry.id, entry);
+              }
+              return Array.from(byId.values());
+            });
+            setTimelineCursor(page.nextCursor);
+            setLocalHasMore(page.hasMore);
+          }
+        })
+        .catch(() => {
+          setServerHasMore(false);
+        })
+        .finally(() => {
+          setIsLoadingOlderLogs(false);
+        });
+    }
+  }, [
+    contactId,
+    historyFilter,
+    isLoadingOlderLogs,
+    localHasMore,
+    serverCursor,
+    serverHasMore,
+    timelineCursor,
+    timelineEntries,
+    userId,
+  ]);
+
+  const groupedLogs = useMemo<GroupedCallLogs[]>(() => {
+    const normalized = timelineEntries
       .map((entry) => ({
         ...entry,
         notes: sortNotesNewestFirst(entry.notes.filter((n) => !n.deletedAt)),
       }))
       .sort((a, b) => b.timestampMs - a.timestampMs);
-  }, [callLogsMap, contactId]);
-
-  const hasCallLogs = allLogs.length > 0;
-  const hasChatLogs = useMemo(
-    () => allLogs.some((entry) => entry.notes.length > 0),
-    [allLogs]
-  );
-
-  const groupedLogs = useMemo<GroupedCallLogs[]>(() => {
-    const filtered =
-      historyFilter === 'chat'
-        ? allLogs.filter((entry) => entry.notes.length > 0)
-        : allLogs;
 
     const buckets: Record<DateGroup, CallLogEntry[]> = {
       TODAY: [],
       YESTERDAY: [],
       EARLIER: [],
     };
-    for (const entry of filtered) {
+    for (const entry of normalized) {
       buckets[entry.dateGroup].push(entry);
     }
 
@@ -191,7 +351,7 @@ export function useVendorController(contactId: string): VendorControllerResult {
         entries: buckets[group].slice().sort((a, b) => b.timestampMs - a.timestampMs),
       })
     );
-  }, [allLogs, historyFilter]);
+  }, [timelineEntries]);
 
   const openEditVendor = useCallback(() => {
     setIsEditVendorVisible(true);
@@ -419,6 +579,9 @@ export function useVendorController(contactId: string): VendorControllerResult {
     groupedLogs,
     hasCallLogs,
     hasChatLogs,
+    hasMoreLogs: localHasMore || serverHasMore,
+    isLoadingOlderLogs,
+    loadOlderLogs,
     isEditVendorVisible,
     isClearDialogVisible,
     noteDialogState,

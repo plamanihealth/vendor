@@ -3,6 +3,7 @@ import { AppState, type EventSubscription } from 'react-native';
 import {
   ApiError,
   deleteContactById,
+  fetchCallLogsHistoryPage,
   getActiveContactsList,
   getAuthToken,
   getMe,
@@ -40,8 +41,18 @@ import { CallerIdBridge } from '../native/CallerIdBridge';
 import { logger } from '../utils/logger';
 
 const META_CONTACT_LAST_PULLED_AT = 'contacts_last_pulled_at';
+const META_CONTACT_DELTA_CURSOR = 'contacts_delta_cursor';
+const META_CONTACT_PENDING_TS = 'contacts_pending_sync_ts';
 const META_CALL_LOG_LAST_PULLED_AT = 'call_logs_last_pulled_at';
+const META_CALL_LOG_DELTA_CURSOR = 'call_logs_delta_cursor';
+const META_CALL_LOG_PENDING_TS = 'call_logs_pending_sync_ts';
+const META_CALL_LOG_OLDEST_CURSOR = 'call_logs_oldest_cursor';
 const META_NOTE_LAST_PULLED_AT = 'notes_last_pulled_at';
+const META_NOTE_DELTA_CURSOR = 'notes_delta_cursor';
+const META_NOTE_PENDING_TS = 'notes_pending_sync_ts';
+
+const SYNC_BATCH_SIZE = 500;
+const INITIAL_CALL_LOG_BACKFILL_LIMIT = 2000;
 
 const MAX_REFLUSH_ROUNDS = 3;
 const BASE_RECONNECT_RETRY_DELAY_MS = 2500;
@@ -54,6 +65,7 @@ export interface SyncListenerCallbacks {
   onDataSynced?: () => Promise<void> | void;
   onPendingCountChanged?: (count: number) => void;
   onSyncStateChanged?: (isSyncing: boolean) => void;
+  onInitialSyncProgress?: (message: string | null) => void;
   onUnauthorized?: () => Promise<void> | void;
 }
 
@@ -291,14 +303,28 @@ class SyncManagerImpl {
 
     this.lastOwnerRefreshAtMs = nowMs;
     try {
-      const activeContactsRes = await getActiveContactsList();
-      if (epoch !== this.sessionEpoch) {
-        return;
+      const serverContactIds: string[] = [];
+      let cursor: string | undefined;
+      for (;;) {
+        const pageRes = await getActiveContactsList({
+          limit: SYNC_BATCH_SIZE,
+          cursor,
+        });
+        if (epoch !== this.sessionEpoch) {
+          return;
+        }
+        if (pageRes.contacts.length > 0) {
+          await contactRepo.syncServerOwnerProfiles(pageRes.contacts);
+          for (const c of pageRes.contacts) {
+            serverContactIds.push(c.id);
+          }
+        }
+        if (!pageRes.hasMore || !pageRes.nextCursor) {
+          break;
+        }
+        cursor = pageRes.nextCursor;
       }
-      await contactRepo.syncServerOwnerProfiles(activeContactsRes.contacts);
-      await contactRepo.reconcileWithServerContactIds(
-        activeContactsRes.contacts.map((c) => c.id)
-      );
+      await contactRepo.reconcileWithServerContactIds(serverContactIds);
       if (epoch !== this.sessionEpoch) {
         return;
       }
@@ -699,12 +725,6 @@ class SyncManagerImpl {
 
     if (upsertedIds.length > 0) {
       await contactRepo.markContactsSynced(upsertedIds);
-      try {
-        const activeContactsRes = await getActiveContactsList();
-        await contactRepo.syncServerOwnerProfiles(activeContactsRes.contacts);
-      } catch {
-        // Non-fatal; next pullAll() will populate original-owner fallback metadata.
-      }
     }
     if (deletedIds.length > 0) {
       await contactRepo.hardDeleteSyncedContacts(deletedIds);
@@ -783,88 +803,267 @@ class SyncManagerImpl {
     }
   }
 
-  private async pullContactsFromServer(epoch: number): Promise<void> {
+  private async pullContactsFromServer(
+    epoch: number,
+    notifyDataSynced: boolean
+  ): Promise<void> {
     const contactSince = await getSyncMeta(META_CONTACT_LAST_PULLED_AT);
-    let contactCursor: string | undefined;
-    let latestContactPullAt: string | undefined;
-    for (;;) {
-      if (epoch !== this.sessionEpoch) {
-        return;
-      }
-      const res = await pullContactsSync({
-        since: contactSince ?? undefined,
-        limit: 100,
-        cursor: contactCursor,
-      });
-      if (epoch !== this.sessionEpoch) {
-        return;
-      }
-      await contactRepo.upsertContactsFromServer(res.contacts);
-      latestContactPullAt = res.serverTimestamp;
-      if (!res.hasMore || !res.nextCursor) {
-        break;
-      }
-      contactCursor = res.nextCursor;
+    const isInitialDownload = !contactSince;
+    let contactCursor = (await getSyncMeta(META_CONTACT_DELTA_CURSOR)) ?? undefined;
+    let pendingTs = (await getSyncMeta(META_CONTACT_PENDING_TS)) ?? undefined;
+    let batchNumber = 0;
+
+    if (isInitialDownload) {
+      this.callbacks.onInitialSyncProgress?.('Syncing contacts…');
     }
-    if (latestContactPullAt && epoch === this.sessionEpoch) {
-      await setSyncMeta(META_CONTACT_LAST_PULLED_AT, latestContactPullAt);
+
+    try {
+      for (;;) {
+        if (epoch !== this.sessionEpoch) {
+          return;
+        }
+        const res = await pullContactsSync({
+          since: contactSince ?? undefined,
+          limit: SYNC_BATCH_SIZE,
+          cursor: contactCursor,
+        });
+        if (epoch !== this.sessionEpoch) {
+          return;
+        }
+
+        if (!pendingTs) {
+          pendingTs = res.serverTimestamp;
+          await setSyncMeta(META_CONTACT_PENDING_TS, pendingTs);
+        }
+
+        if (res.contacts.length > 0) {
+          await contactRepo.upsertContactsFromServer(res.contacts);
+        }
+
+        batchNumber += 1;
+        if (batchNumber === 1 && notifyDataSynced && res.contacts.length > 0) {
+          await this.callbacks.onDataSynced?.();
+        }
+
+        if (!res.hasMore || !res.nextCursor) {
+          break;
+        }
+        contactCursor = res.nextCursor;
+        await setSyncMeta(META_CONTACT_DELTA_CURSOR, contactCursor);
+      }
+
+      if (epoch === this.sessionEpoch) {
+        const committedTs = pendingTs ?? new Date().toISOString();
+        await setSyncMeta(META_CONTACT_LAST_PULLED_AT, committedTs);
+        await setSyncMeta(META_CONTACT_DELTA_CURSOR, '');
+        await setSyncMeta(META_CONTACT_PENDING_TS, '');
+      }
+    } finally {
+      if (isInitialDownload && epoch === this.sessionEpoch) {
+        this.callbacks.onInitialSyncProgress?.(null);
+      }
     }
   }
 
-  private async pullCallLogsFromServer(epoch: number): Promise<void> {
+  private async pullCallLogsFromServer(
+    epoch: number,
+    notifyDataSynced: boolean
+  ): Promise<void> {
     const callLogSince = await getSyncMeta(META_CALL_LOG_LAST_PULLED_AT);
-    let callLogCursor: string | undefined;
-    let latestCallLogPullAt: string | undefined;
+
+    // Fresh login: backfill only the newest 2,000 rows from GET /api/v1/call-logs (calledAt DESC, id DESC)
+    if (!callLogSince) {
+      let oldestCursor: string | undefined;
+      let capturedServerTimestamp: string | undefined;
+      let pulledCount = 0;
+      let batchNumber = 0;
+
+      for (;;) {
+        if (epoch !== this.sessionEpoch) {
+          return;
+        }
+        const remainingBudget = INITIAL_CALL_LOG_BACKFILL_LIMIT - pulledCount;
+        if (remainingBudget <= 0) {
+          break;
+        }
+        const batchLimit = Math.min(SYNC_BATCH_SIZE, remainingBudget);
+        const res = await fetchCallLogsHistoryPage({
+          limit: batchLimit,
+          includeManual: true,
+          cursor: oldestCursor,
+        });
+        if (epoch !== this.sessionEpoch) {
+          return;
+        }
+
+        if (!capturedServerTimestamp) {
+          capturedServerTimestamp = res.serverTimestamp;
+        }
+
+        if (res.callLogs.length > 0) {
+          await callLogRepo.upsertCallLogsFromServer(res.callLogs);
+          pulledCount += res.callLogs.length;
+        }
+
+        batchNumber += 1;
+        if (batchNumber === 1 && notifyDataSynced && res.callLogs.length > 0) {
+          await this.callbacks.onDataSynced?.();
+        }
+
+        if (!res.hasMore || !res.nextCursor) {
+          oldestCursor = undefined;
+          break;
+        }
+        oldestCursor = res.nextCursor;
+        if (pulledCount >= INITIAL_CALL_LOG_BACKFILL_LIMIT) {
+          break;
+        }
+      }
+
+      if (epoch === this.sessionEpoch) {
+        await setSyncMeta(META_CALL_LOG_OLDEST_CURSOR, oldestCursor ?? '');
+        await setSyncMeta(
+          META_CALL_LOG_LAST_PULLED_AT,
+          capturedServerTimestamp ?? new Date().toISOString()
+        );
+      }
+      return;
+    }
+
+    // Subsequent launches: incremental keyset delta pull in 500-row batches
+    let callLogCursor =
+      (await getSyncMeta(META_CALL_LOG_DELTA_CURSOR)) || undefined;
+    let pendingTs = (await getSyncMeta(META_CALL_LOG_PENDING_TS)) || undefined;
+
     for (;;) {
       if (epoch !== this.sessionEpoch) {
         return;
       }
       const res = await pullCallLogsSync({
-        since: callLogSince ?? undefined,
-        limit: 100,
+        since: callLogSince,
+        limit: SYNC_BATCH_SIZE,
         cursor: callLogCursor,
       });
       if (epoch !== this.sessionEpoch) {
         return;
       }
-      await callLogRepo.upsertCallLogsFromServer(res.callLogs);
-      latestCallLogPullAt = res.serverTimestamp;
+      if (!pendingTs) {
+        pendingTs = res.serverTimestamp;
+        await setSyncMeta(META_CALL_LOG_PENDING_TS, pendingTs);
+      }
+      if (res.callLogs.length > 0) {
+        await callLogRepo.upsertCallLogsFromServer(res.callLogs);
+      }
       if (!res.hasMore || !res.nextCursor) {
         break;
       }
       callLogCursor = res.nextCursor;
+      await setSyncMeta(META_CALL_LOG_DELTA_CURSOR, callLogCursor);
     }
-    if (latestCallLogPullAt && epoch === this.sessionEpoch) {
-      await setSyncMeta(META_CALL_LOG_LAST_PULLED_AT, latestCallLogPullAt);
+
+    if (epoch === this.sessionEpoch) {
+      const committedTs = pendingTs ?? new Date().toISOString();
+      await setSyncMeta(META_CALL_LOG_LAST_PULLED_AT, committedTs);
+      await setSyncMeta(META_CALL_LOG_DELTA_CURSOR, '');
+      await setSyncMeta(META_CALL_LOG_PENDING_TS, '');
     }
   }
 
-  private async pullNotesFromServer(epoch: number): Promise<void> {
+  private async pullNotesFromServer(
+    epoch: number,
+    notifyDataSynced: boolean
+  ): Promise<void> {
     const noteSince = await getSyncMeta(META_NOTE_LAST_PULLED_AT);
-    let noteCursor: string | undefined;
-    let latestNotePullAt: string | undefined;
+    let noteCursor = (await getSyncMeta(META_NOTE_DELTA_CURSOR)) || undefined;
+    let pendingTs = (await getSyncMeta(META_NOTE_PENDING_TS)) || undefined;
+    let batchNumber = 0;
+
     for (;;) {
       if (epoch !== this.sessionEpoch) {
         return;
       }
       const res = await pullNotesSync({
         since: noteSince ?? undefined,
-        limit: 100,
+        limit: SYNC_BATCH_SIZE,
         cursor: noteCursor,
       });
       if (epoch !== this.sessionEpoch) {
         return;
       }
-      await noteRepo.upsertNotesFromServer(res.notes);
-      latestNotePullAt = res.serverTimestamp;
+      if (!pendingTs) {
+        pendingTs = res.serverTimestamp;
+        await setSyncMeta(META_NOTE_PENDING_TS, pendingTs);
+      }
+      if (res.notes.length > 0) {
+        await noteRepo.upsertNotesFromServer(res.notes);
+      }
+
+      batchNumber += 1;
+      if (!noteSince && batchNumber === 1 && notifyDataSynced && res.notes.length > 0) {
+        await this.callbacks.onDataSynced?.();
+      }
+
       if (!res.hasMore || !res.nextCursor) {
         break;
       }
       noteCursor = res.nextCursor;
+      await setSyncMeta(META_NOTE_DELTA_CURSOR, noteCursor);
     }
-    if (latestNotePullAt && epoch === this.sessionEpoch) {
-      await setSyncMeta(META_NOTE_LAST_PULLED_AT, latestNotePullAt);
+
+    if (epoch === this.sessionEpoch) {
+      const committedTs = pendingTs ?? new Date().toISOString();
+      await setSyncMeta(META_NOTE_LAST_PULLED_AT, committedTs);
+      await setSyncMeta(META_NOTE_DELTA_CURSOR, '');
+      await setSyncMeta(META_NOTE_PENDING_TS, '');
     }
+  }
+
+  async pullOlderCallLogsFromServer(params: {
+    contactId?: string;
+    onlyMissed?: boolean;
+    limit?: number;
+  } = {}): Promise<{ loadedCount: number; hasMore: boolean }> {
+    const token = await getAuthToken();
+    if (!token) {
+      return { loadedCount: 0, hasMore: false };
+    }
+
+    if (!params.contactId) {
+      const oldestCursor = (await getSyncMeta(META_CALL_LOG_OLDEST_CURSOR)) || '';
+      if (!oldestCursor) {
+        return { loadedCount: 0, hasMore: false };
+      }
+
+      const res = await fetchCallLogsHistoryPage({
+        limit: params.limit ?? 50,
+        includeManual: true,
+        cursor: oldestCursor,
+      });
+
+      if (res.callLogs.length > 0) {
+        await callLogRepo.upsertCallLogsFromServer(res.callLogs);
+      }
+
+      const nextOldest = res.hasMore && res.nextCursor ? res.nextCursor : '';
+      await setSyncMeta(META_CALL_LOG_OLDEST_CURSOR, nextOldest);
+      return {
+        loadedCount: res.callLogs.length,
+        hasMore: Boolean(nextOldest),
+      };
+    }
+
+    const res = await fetchCallLogsHistoryPage({
+      contactId: params.contactId,
+      direction: params.onlyMissed ? 'MISSED' : 'ALL',
+      limit: params.limit ?? 50,
+    });
+    if (res.callLogs.length > 0) {
+      await callLogRepo.upsertCallLogsFromServer(res.callLogs);
+    }
+    return {
+      loadedCount: res.callLogs.length,
+      hasMore: res.hasMore,
+    };
   }
 
   private async executePullAll(notifyDataSynced: boolean): Promise<boolean> {
@@ -895,11 +1094,11 @@ class SyncManagerImpl {
         return false;
       }
 
+      await this.pullProfileFromServer(epoch);
+      await this.pullContactsFromServer(epoch, notifyDataSynced);
       await Promise.all([
-        this.pullProfileFromServer(epoch),
-        this.pullContactsFromServer(epoch),
-        this.pullCallLogsFromServer(epoch),
-        this.pullNotesFromServer(epoch),
+        this.pullCallLogsFromServer(epoch, notifyDataSynced),
+        this.pullNotesFromServer(epoch, notifyDataSynced),
       ]);
 
       if (epoch !== this.sessionEpoch) {

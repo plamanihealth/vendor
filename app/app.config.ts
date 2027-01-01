@@ -146,6 +146,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       permissions: [
         'android.permission.READ_PHONE_STATE',
         'android.permission.READ_CALL_LOG',
+        'android.permission.CALL_PHONE',
         'android.permission.SYSTEM_ALERT_WINDOW',
         'android.permission.POST_NOTIFICATIONS',
         'android.permission.RECEIVE_BOOT_COMPLETED',
@@ -155,7 +156,6 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         'android.permission.READ_CONTACTS',
         'android.permission.WRITE_CONTACTS',
         'android.permission.WRITE_CALL_LOG',
-        'android.permission.CALL_PHONE',
         'android.permission.PROCESS_OUTGOING_CALLS',
       ],
       predictiveBackGestureEnabled: false,

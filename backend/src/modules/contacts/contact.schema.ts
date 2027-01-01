@@ -24,6 +24,13 @@ export type ContactSyncPushBody = z.infer<typeof contactSyncPushBodySchema>;
 export const contactDeltaPullQuerySchema = deltaPullQuerySchema;
 export type ContactDeltaPullQuery = z.infer<typeof contactDeltaPullQuerySchema>;
 
+export const contactListQuerySchema = z.object({
+  cursor: z.string().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  q: z.string().trim().max(120).optional(),
+});
+export type ContactListQuery = z.infer<typeof contactListQuerySchema>;
+
 export const contactIdParamSchema = z.object({
   id: uuidSchema,
 });

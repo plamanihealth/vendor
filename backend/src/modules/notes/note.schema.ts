@@ -26,3 +26,10 @@ export type NoteSyncPushBody = z.infer<typeof noteSyncPushBodySchema>;
 
 export const noteDeltaPullQuerySchema = deltaPullQuerySchema;
 export type NoteDeltaPullQuery = z.infer<typeof noteDeltaPullQuerySchema>;
+
+export const followUpListQuerySchema = z.object({
+  segment: z.enum(['active', 'past']).default('active'),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  cursor: z.string().min(1).optional(),
+});
+export type FollowUpListQuery = z.infer<typeof followUpListQuerySchema>;

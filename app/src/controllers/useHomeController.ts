@@ -2,6 +2,15 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState, BackHandler } from 'react-native';
 
+import { fetchCallLogsHistoryPage } from '../api/client';
+import {
+  type CallLogCursor,
+  callLogRepo,
+  fromBackendDirection,
+  type RecentCallRecord,
+} from '../db/callLogRepo';
+import { type ContactPageCursor, contactRepo } from '../db/contactRepo';
+import { type FollowUpCursor, noteRepo } from '../db/noteRepo';
 import { getLatestOutboxError } from '../db/outboxRepo';
 import type { CallLogEntry, FollowUpItem } from '../models/CallLog';
 import type { CreateContactInput, DateGroup, MyContact } from '../models/Vendor';
@@ -16,6 +25,9 @@ import { SyncManager } from '../sync/SyncManager';
 import { routeNextCallerIdPermission } from '../utils/callerIdPermissions';
 import { mergeContactWithOwnerProfile } from '../utils/contactMerge';
 import {
+  formatDateGroupFromIso,
+  formatDurationLabel,
+  formatTimeLabelFromIso,
   getActiveFollowUpSectionKey,
   getPastFollowUpSectionKey,
 } from '../utils/formatters';
@@ -41,23 +53,34 @@ export interface FollowUpNoteDialogState {
 }
 
 const DATE_GROUP_ORDER: readonly DateGroup[] = ['TODAY', 'YESTERDAY', 'EARLIER'];
-const RECENTS_PAGE_SIZE = 50;
+const PAGE_SIZE = 50;
+const SEARCH_DEBOUNCE_MS = 180;
 
-function matchesSearchQuery(contact: MyContact, normalizedQuery: string): boolean {
-  if (normalizedQuery.length === 0) {
-    return true;
+function dedupeRecentsById(items: RecentCallRecord[]): RecentCallRecord[] {
+  const byId = new Map<string, RecentCallRecord>();
+  for (const item of items) {
+    byId.set(item.callLog.id, {
+      ...item,
+      contact: mergeContactWithOwnerProfile(item.contact),
+    });
   }
-  const haystack = [
-    contact.name,
-    contact.company,
-    contact.memoryTag,
-    contact.phone,
-    ...contact.services,
-  ]
-    .join(' ')
-    .toLowerCase();
+  return Array.from(byId.values());
+}
 
-  return haystack.includes(normalizedQuery);
+function dedupeContactsById(items: MyContact[]): MyContact[] {
+  const byId = new Map<string, MyContact>();
+  for (const item of items) {
+    byId.set(item.id, mergeContactWithOwnerProfile(item));
+  }
+  return Array.from(byId.values());
+}
+
+function dedupeFollowUpsById(items: FollowUpItem[]): FollowUpItem[] {
+  const byId = new Map<string, FollowUpItem>();
+  for (const item of items) {
+    byId.set(item.noteId, item);
+  }
+  return Array.from(byId.values());
 }
 
 export interface HomeControllerResult {
@@ -84,15 +107,19 @@ export interface HomeControllerResult {
   followUpDialogState: FollowUpNoteDialogState | null;
   isSyncing: boolean;
   pendingSyncCount: number;
+  initialSyncMessage: string | null;
   isRefreshing: boolean;
   callerIdStatus: CallerIdStatus;
   toastMessage: string | null;
+  scrollResetToken: number;
   setActiveTab: (tab: HomeTab) => void;
   setFollowUpSegment: (segment: FollowUpSegment) => void;
   setSearchQuery: (query: string) => void;
   clearSearch: () => void;
   setActiveFilter: (filter: ContactFilter) => void;
   loadMoreRecents: () => void;
+  loadMoreContacts: () => void;
+  loadMoreFollowUps: () => void;
   handleRefresh: () => Promise<void>;
   handleAllowCallerId: () => Promise<void>;
   handleClearAllCallLogs: () => void;
@@ -125,14 +152,14 @@ export interface HomeControllerResult {
 
 export function useHomeController(): HomeControllerResult {
   const user = useAuthStore((state) => state.user);
-  const contacts = useVendorStore((state) => state.contacts);
-  const callLogsByContact = useVendorStore((state) => state.callLogsByContact);
-  const notesByContact = useVendorStore((state) => state.notesByContact);
-  const standaloneNotes = useVendorStore((state) => state.standaloneNotes);
+  const dataVersion = useVendorStore((state) => state.dataVersion);
   const searchQuery = useVendorStore((state) => state.searchQuery);
   const activeFilter = useVendorStore((state) => state.activeFilter);
   const isSyncing = useVendorStore((state) => state.isSyncing);
   const pendingSyncCount = useVendorStore((state) => state.pendingSyncCount);
+  const initialSyncMessage = useVendorStore(
+    (state) => state.initialSyncMessage
+  );
   const setSearchQuery = useVendorStore((state) => state.setSearchQuery);
   const setActiveFilter = useVendorStore((state) => state.setActiveFilter);
   const addContact = useVendorStore((state) => state.addContact);
@@ -153,7 +180,38 @@ export function useHomeController(): HomeControllerResult {
   const [activeTab, setActiveTabState] = useState<HomeTab>('recents');
   const [followUpSegment, setFollowUpSegmentState] =
     useState<FollowUpSegment>('active');
-  const [recentsPage, setRecentsPage] = useState(1);
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(searchQuery);
+
+  // Recents paged state
+  const [recentsItems, setRecentsItems] = useState<RecentCallRecord[]>([]);
+  const [recentsCursor, setRecentsCursor] = useState<CallLogCursor | null>(null);
+  const [recentsHasMore, setRecentsHasMore] = useState(false);
+  const [serverRecentsHasMore, setServerRecentsHasMore] = useState(true);
+  const [serverSearchCursor, setServerSearchCursor] = useState<string | null>(
+    null
+  );
+  const [serverSearchHasMore, setServerSearchHasMore] = useState(false);
+  const [missedCount, setMissedCount] = useState(0);
+  const [hasAnyCallLogs, setHasAnyCallLogs] = useState(false);
+  const loadingMoreRecentsRef = useRef(false);
+
+  // Contacts paged state
+  const [contactsItems, setContactsItems] = useState<MyContact[]>([]);
+  const [contactsCursor, setContactsCursor] =
+    useState<ContactPageCursor | null>(null);
+  const [contactsHasMore, setContactsHasMore] = useState(false);
+  const loadingMoreContactsRef = useRef(false);
+
+  // Follow-ups paged state
+  const [followUpItems, setFollowUpItems] = useState<FollowUpItem[]>([]);
+  const [followUpCursor, setFollowUpCursor] = useState<FollowUpCursor | null>(
+    null
+  );
+  const [followUpHasMore, setFollowUpHasMore] = useState(false);
+  const [activeFollowUpCount, setActiveFollowUpCount] = useState(0);
+  const [pastFollowUpCount, setPastFollowUpCount] = useState(0);
+  const loadingMoreFollowUpsRef = useRef(false);
+
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [selectedContactIds, setSelectedContactIds] = useState<string[]>([]);
   const [isFollowUpSelectionMode, setIsFollowUpSelectionMode] = useState(false);
@@ -167,6 +225,23 @@ export function useHomeController(): HomeControllerResult {
   );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [recentsScrollToken, setRecentsScrollToken] = useState(0);
+  const [contactsScrollToken, setContactsScrollToken] = useState(0);
+  const [followUpsScrollToken, setFollowUpsScrollToken] = useState(0);
+  const lastRecentsQueryRef = useRef({
+    searchQuery: debouncedSearchQuery,
+    activeFilter,
+  });
+  const lastContactsQueryRef = useRef(debouncedSearchQuery);
+  const lastFollowUpSegmentRef = useRef(followUpSegment);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   const refreshCallerIdStatus = useCallback(async () => {
     const status = await CallerIdBridge.getStatus();
@@ -210,68 +285,326 @@ export function useHomeController(): HomeControllerResult {
     };
   }, []);
 
-  const mergedContacts = useMemo(
-    () => contacts.map((contact) => mergeContactWithOwnerProfile(contact)),
-    [contacts]
-  );
-
-  const contactById = useMemo(() => {
-    const map = new Map<string, MyContact>();
-    for (const contact of mergedContacts) {
-      map.set(contact.id, contact);
+  // Load page 1 for Recents + bounded counts when user, filter, search, or DB data changes
+  useEffect(() => {
+    const userId = user.id;
+    if (!userId) {
+      setRecentsItems([]);
+      setRecentsCursor(null);
+      setRecentsHasMore(false);
+      setMissedCount(0);
+      setHasAnyCallLogs(false);
+      return;
     }
-    return map;
-  }, [mergedContacts]);
 
-  const allCallRecords = useMemo(() => {
-    const items: Array<{ callLog: CallLogEntry; contact: MyContact }> = [];
-    for (const [contactId, logs] of Object.entries(callLogsByContact)) {
-      const contact = contactById.get(contactId);
-      if (!contact) {
-        continue;
+    let cancelled = false;
+    loadingMoreRecentsRef.current = false;
+    const shouldResetScroll =
+      lastRecentsQueryRef.current.searchQuery !== debouncedSearchQuery ||
+      lastRecentsQueryRef.current.activeFilter !== activeFilter;
+    lastRecentsQueryRef.current = {
+      searchQuery: debouncedSearchQuery,
+      activeFilter,
+    };
+
+    const loadFirstRecentsPage = async () => {
+      const [page, missed, hasLogs] = await Promise.all([
+        callLogRepo.getRecentsPage({
+          userId,
+          onlyMissed: activeFilter === 'Missed',
+          searchQuery: debouncedSearchQuery,
+          limit: PAGE_SIZE,
+        }),
+        callLogRepo.getBoundedMissedCount(userId),
+        callLogRepo.getHasAnyCallLogs(userId),
+      ]);
+      if (cancelled) {
+        return;
       }
-      for (const callLog of logs) {
-        if (callLog.direction === 'manual') {
-          continue;
-        }
-        items.push({ callLog, contact });
+      setRecentsItems(dedupeRecentsById(page.items));
+      setRecentsCursor(page.nextCursor);
+      setRecentsHasMore(page.hasMore);
+      setServerRecentsHasMore(true);
+      setServerSearchCursor(null);
+      setServerSearchHasMore(debouncedSearchQuery.trim().length > 0 && !page.hasMore);
+      setMissedCount(missed);
+      setHasAnyCallLogs(hasLogs);
+      if (shouldResetScroll) {
+        setRecentsScrollToken((token) => token + 1);
       }
+    };
+
+    void loadFirstRecentsPage();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeFilter, dataVersion, debouncedSearchQuery, user.id]);
+
+  // Load page 1 for Contacts when user, search, or DB data changes
+  useEffect(() => {
+    const userId = user.id;
+    if (!userId) {
+      setContactsItems([]);
+      setContactsCursor(null);
+      setContactsHasMore(false);
+      return;
     }
-    items.sort((a, b) => b.callLog.timestampMs - a.callLog.timestampMs);
-    return items;
-  }, [callLogsByContact, contactById]);
 
-  const hasAnyCallLogs = allCallRecords.length > 0;
+    let cancelled = false;
+    loadingMoreContactsRef.current = false;
+    const shouldResetScroll =
+      lastContactsQueryRef.current !== debouncedSearchQuery;
+    lastContactsQueryRef.current = debouncedSearchQuery;
 
-  const missedCount = useMemo(
-    () => allCallRecords.filter((item) => item.callLog.direction === 'missed').length,
-    [allCallRecords]
-  );
-
-  const filteredRecents = useMemo(() => {
-    const normalizedQuery = searchQuery.trim().toLowerCase();
-    return allCallRecords.filter(({ callLog, contact }) => {
-      const matchesFilter = activeFilter === 'All' || callLog.direction === 'missed';
-      if (!matchesFilter) {
-        return false;
+    const loadFirstContactsPage = async () => {
+      const page = await contactRepo.getContactsPage({
+        userId,
+        searchQuery: debouncedSearchQuery,
+        limit: PAGE_SIZE,
+      });
+      if (cancelled) {
+        return;
       }
-      return matchesSearchQuery(contact, normalizedQuery);
-    });
-  }, [activeFilter, allCallRecords, searchQuery]);
+      setContactsItems(dedupeContactsById(page.items));
+      setContactsCursor(page.nextCursor);
+      setContactsHasMore(page.hasMore);
+      if (shouldResetScroll) {
+        setContactsScrollToken((token) => token + 1);
+      }
+    };
 
-  const paginatedRecents = useMemo(
-    () => filteredRecents.slice(0, recentsPage * RECENTS_PAGE_SIZE),
-    [filteredRecents, recentsPage]
-  );
+    void loadFirstContactsPage();
+    return () => {
+      cancelled = true;
+    };
+  }, [dataVersion, debouncedSearchQuery, user.id]);
+
+  // Load page 1 for Follow-Ups + bounded tab/segment counts
+  useEffect(() => {
+    const userId = user.id;
+    if (!userId) {
+      setFollowUpItems([]);
+      setFollowUpCursor(null);
+      setFollowUpHasMore(false);
+      setActiveFollowUpCount(0);
+      setPastFollowUpCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    loadingMoreFollowUpsRef.current = false;
+    const shouldResetScroll =
+      lastFollowUpSegmentRef.current !== followUpSegment;
+    lastFollowUpSegmentRef.current = followUpSegment;
+
+    const loadFirstFollowUpsPage = async () => {
+      const [page, activeCount, pastCount] = await Promise.all([
+        noteRepo.getFollowUpsPage({
+          userId,
+          segment: followUpSegment,
+          limit: PAGE_SIZE,
+        }),
+        noteRepo.getBoundedActiveFollowUpCount(userId),
+        noteRepo.getBoundedPastFollowUpCount(userId),
+      ]);
+      if (cancelled) {
+        return;
+      }
+      setFollowUpItems(dedupeFollowUpsById(page.items));
+      setFollowUpCursor(page.nextCursor);
+      setFollowUpHasMore(page.hasMore);
+      setActiveFollowUpCount(activeCount);
+      setPastFollowUpCount(pastCount);
+      if (shouldResetScroll) {
+        setFollowUpsScrollToken((token) => token + 1);
+      }
+    };
+
+    void loadFirstFollowUpsPage();
+    return () => {
+      cancelled = true;
+    };
+  }, [dataVersion, followUpSegment, user.id]);
+
+  const loadMoreRecents = useCallback(() => {
+    const userId = user.id;
+    if (!userId || loadingMoreRecentsRef.current) {
+      return;
+    }
+
+    if (recentsHasMore && recentsCursor) {
+      loadingMoreRecentsRef.current = true;
+      void callLogRepo
+        .getRecentsPage({
+          userId,
+          onlyMissed: activeFilter === 'Missed',
+          searchQuery: debouncedSearchQuery,
+          cursor: recentsCursor,
+          limit: PAGE_SIZE,
+        })
+        .then((page) => {
+          setRecentsItems((prev) => dedupeRecentsById([...prev, ...page.items]));
+          setRecentsCursor(page.nextCursor);
+          setRecentsHasMore(page.hasMore);
+          if (!page.hasMore && debouncedSearchQuery.trim().length > 0) {
+            setServerSearchHasMore(true);
+          }
+        })
+        .finally(() => {
+          loadingMoreRecentsRef.current = false;
+        });
+      return;
+    }
+
+    // Past local 2,000 logs on search -> online server search fallback
+    if (debouncedSearchQuery.trim().length > 0 && serverSearchHasMore) {
+      loadingMoreRecentsRef.current = true;
+      void fetchCallLogsHistoryPage({
+        direction: activeFilter === 'Missed' ? 'MISSED' : 'ALL',
+        q: debouncedSearchQuery.trim(),
+        cursor: serverSearchCursor ?? undefined,
+        limit: PAGE_SIZE,
+      })
+        .then(async (res) => {
+          await callLogRepo.upsertCallLogsFromServer(res.callLogs);
+          const mapped: RecentCallRecord[] = [];
+          for (const dto of res.callLogs) {
+            const contact = await contactRepo.getContactById(userId, dto.contactId);
+            if (!contact) continue;
+            const direction = fromBackendDirection(dto.direction);
+            const calledMs = new Date(dto.calledAt).getTime();
+            mapped.push({
+              contact,
+              callLog: {
+                id: dto.id,
+                contactId: dto.contactId,
+                osCallKey: dto.osCallKey,
+                direction,
+                durationSeconds: dto.durationSeconds,
+                timeLabel: formatTimeLabelFromIso(dto.calledAt),
+                durationLabel: formatDurationLabel(dto.durationSeconds, direction),
+                dateGroup: formatDateGroupFromIso(dto.calledAt),
+                calledAt: dto.calledAt,
+                timestampMs: Number.isNaN(calledMs) ? Date.now() : calledMs,
+                syncStatus: 'SYNCED',
+                notes: [],
+              },
+            });
+          }
+          setRecentsItems((prev) => dedupeRecentsById([...prev, ...mapped]));
+          setServerSearchCursor(res.nextCursor);
+          setServerSearchHasMore(res.hasMore && Boolean(res.nextCursor));
+        })
+        .catch(() => {
+          setServerSearchHasMore(false);
+        })
+        .finally(() => {
+          loadingMoreRecentsRef.current = false;
+        });
+      return;
+    }
+
+    // Past local 2,000 logs without search -> fetch older history from server into SQLite
+    if (debouncedSearchQuery.trim().length === 0 && serverRecentsHasMore) {
+      loadingMoreRecentsRef.current = true;
+      void SyncManager.pullOlderCallLogsFromServer({ limit: PAGE_SIZE })
+        .then(async (older) => {
+          setServerRecentsHasMore(older.hasMore);
+          if (older.loadedCount > 0) {
+            const nextPage = await callLogRepo.getRecentsPage({
+              userId,
+              onlyMissed: activeFilter === 'Missed',
+              cursor: recentsCursor,
+              limit: PAGE_SIZE,
+            });
+            setRecentsItems((prev) =>
+              dedupeRecentsById([...prev, ...nextPage.items])
+            );
+            setRecentsCursor(nextPage.nextCursor);
+            setRecentsHasMore(nextPage.hasMore);
+          }
+        })
+        .catch(() => {
+          setServerRecentsHasMore(false);
+        })
+        .finally(() => {
+          loadingMoreRecentsRef.current = false;
+        });
+    }
+  }, [
+    activeFilter,
+    debouncedSearchQuery,
+    recentsCursor,
+    recentsHasMore,
+    serverRecentsHasMore,
+    serverSearchCursor,
+    serverSearchHasMore,
+    user.id,
+  ]);
+
+  const loadMoreContacts = useCallback(() => {
+    const userId = user.id;
+    if (
+      !userId ||
+      !contactsHasMore ||
+      !contactsCursor ||
+      loadingMoreContactsRef.current
+    ) {
+      return;
+    }
+    loadingMoreContactsRef.current = true;
+    void contactRepo
+      .getContactsPage({
+        userId,
+        searchQuery: debouncedSearchQuery,
+        cursor: contactsCursor,
+        limit: PAGE_SIZE,
+      })
+      .then((page) => {
+        setContactsItems((prev) => dedupeContactsById([...prev, ...page.items]));
+        setContactsCursor(page.nextCursor);
+        setContactsHasMore(page.hasMore);
+      })
+      .finally(() => {
+        loadingMoreContactsRef.current = false;
+      });
+  }, [contactsCursor, contactsHasMore, debouncedSearchQuery, user.id]);
+
+  const loadMoreFollowUps = useCallback(() => {
+    const userId = user.id;
+    if (
+      !userId ||
+      !followUpHasMore ||
+      !followUpCursor ||
+      loadingMoreFollowUpsRef.current
+    ) {
+      return;
+    }
+    loadingMoreFollowUpsRef.current = true;
+    void noteRepo
+      .getFollowUpsPage({
+        userId,
+        segment: followUpSegment,
+        cursor: followUpCursor,
+        limit: PAGE_SIZE,
+      })
+      .then((page) => {
+        setFollowUpItems((prev) => dedupeFollowUpsById([...prev, ...page.items]));
+        setFollowUpCursor(page.nextCursor);
+        setFollowUpHasMore(page.hasMore);
+      })
+      .finally(() => {
+        loadingMoreFollowUpsRef.current = false;
+      });
+  }, [followUpCursor, followUpHasMore, followUpSegment, user.id]);
 
   const recentsRows = useMemo<HomeListRow[]>(() => {
-    const grouped: Record<DateGroup, Array<{ callLog: CallLogEntry; contact: MyContact }>> = {
+    const grouped: Record<DateGroup, RecentCallRecord[]> = {
       TODAY: [],
       YESTERDAY: [],
       EARLIER: [],
     };
-
-    for (const item of paginatedRecents) {
+    for (const item of recentsItems) {
       grouped[item.callLog.dateGroup].push(item);
     }
 
@@ -295,29 +628,14 @@ export function useHomeController(): HomeControllerResult {
         });
       }
     }
-
     return flattened;
-  }, [paginatedRecents]);
-
-  const loadMoreRecents = useCallback(() => {
-    if (paginatedRecents.length < filteredRecents.length) {
-      setRecentsPage((prev) => prev + 1);
-    }
-  }, [filteredRecents.length, paginatedRecents.length]);
-
-  const filteredSortedContacts = useMemo(() => {
-    const normalizedQuery = searchQuery.trim().toLowerCase();
-    return mergedContacts
-      .filter((contact) => matchesSearchQuery(contact, normalizedQuery))
-      .slice()
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [mergedContacts, searchQuery]);
+  }, [recentsItems]);
 
   const contactsRows = useMemo<HomeListRow[]>(() => {
     const flattened: HomeListRow[] = [];
     let currentLetter = '';
 
-    for (const contact of filteredSortedContacts) {
+    for (const contact of contactsItems) {
       const firstChar = contact.name.trim().charAt(0).toUpperCase();
       const letter = /[A-Z]/.test(firstChar) ? firstChar : '#';
 
@@ -338,87 +656,14 @@ export function useHomeController(): HomeControllerResult {
     }
 
     return flattened;
-  }, [filteredSortedContacts]);
-
-  const { activeFollowUps, pastFollowUps } = useMemo(() => {
-    const active: FollowUpItem[] = [];
-    const past: FollowUpItem[] = [];
-
-    const pushNoteItem = (
-      note: (typeof standaloneNotes)[number],
-      contact: MyContact | null
-    ): void => {
-      if (note.deletedAt) {
-        return;
-      }
-      if (!note.followUpAt || !note.followUpStatus) {
-        return;
-      }
-      if (note.followUpStatus !== 'PENDING' && note.followUpStatus !== 'DONE') {
-        return;
-      }
-
-      const followUpAtMs = new Date(note.followUpAt).getTime();
-      if (Number.isNaN(followUpAtMs)) {
-        return;
-      }
-
-      const item: FollowUpItem = {
-        noteId: note.id,
-        contactId: contact ? contact.id : null,
-        isStandalone: !contact,
-        contactName: contact?.name ?? '',
-        contactPhone: contact?.phone ?? '',
-        memoryTag: contact?.memoryTag,
-        company: contact?.company,
-        location: contact?.location,
-        text: note.text,
-        followUpAt: note.followUpAt,
-        followUpAtMs,
-        followUpStatus: note.followUpStatus,
-        notedAt: note.notedAt ?? '',
-        updatedAt: note.updatedAt ?? note.notedAt ?? '',
-      };
-
-      if (note.followUpStatus === 'PENDING') {
-        active.push(item);
-      } else {
-        past.push(item);
-      }
-    };
-
-    for (const [contactId, notes] of Object.entries(notesByContact)) {
-      const contact = contactById.get(contactId);
-      if (!contact) {
-        continue;
-      }
-      for (const note of notes) {
-        pushNoteItem(note, contact);
-      }
-    }
-
-    for (const note of standaloneNotes) {
-      pushNoteItem(note, null);
-    }
-
-    // Active: soonest / overdue first
-    active.sort((a, b) => a.followUpAtMs - b.followUpAtMs);
-    // Past: most recent first
-    past.sort((a, b) => {
-      const aTime = new Date(a.updatedAt || a.followUpAt).getTime();
-      const bTime = new Date(b.updatedAt || b.followUpAt).getTime();
-      return bTime - aTime;
-    });
-
-    return { activeFollowUps: active, pastFollowUps: past };
-  }, [contactById, notesByContact, standaloneNotes]);
+  }, [contactsItems]);
 
   const followUpRows = useMemo<HomeListRow[]>(() => {
     const flattened: HomeListRow[] = [];
     if (followUpSegment === 'active') {
       const nowMs = Date.now();
       let currentKey = '';
-      for (const followUp of activeFollowUps) {
+      for (const followUp of followUpItems) {
         const section = getActiveFollowUpSectionKey(followUp.followUpAt, nowMs);
         if (section.key !== currentKey) {
           currentKey = section.key;
@@ -439,7 +684,7 @@ export function useHomeController(): HomeControllerResult {
     }
 
     let currentKey = '';
-    for (const followUp of pastFollowUps) {
+    for (const followUp of followUpItems) {
       const sectionIso = followUp.updatedAt || followUp.followUpAt;
       const section = getPastFollowUpSectionKey(sectionIso);
       if (section.key !== currentKey) {
@@ -458,7 +703,7 @@ export function useHomeController(): HomeControllerResult {
       });
     }
     return flattened;
-  }, [activeFollowUps, followUpSegment, pastFollowUps]);
+  }, [followUpItems, followUpSegment]);
 
   const setActiveTab = useCallback((tab: HomeTab) => {
     setActiveTabState(tab);
@@ -496,7 +741,6 @@ export function useHomeController(): HomeControllerResult {
           style: 'destructive',
           onPress: () => {
             void clearAllCallLogs();
-            setRecentsPage(1);
             showToast('Call history cleared');
           },
         },
@@ -513,7 +757,7 @@ export function useHomeController(): HomeControllerResult {
   );
 
   const handleClearPastFollowUps = useCallback(() => {
-    if (pastFollowUps.length === 0) {
+    if (pastFollowUpCount === 0) {
       return;
     }
     Alert.alert(
@@ -534,7 +778,7 @@ export function useHomeController(): HomeControllerResult {
         },
       ]
     );
-  }, [clearCompletedFollowUps, pastFollowUps.length, showToast]);
+  }, [clearCompletedFollowUps, pastFollowUpCount, showToast]);
 
   const handleCallFollowUp = useCallback(
     async (item: FollowUpItem) => {
@@ -628,20 +872,20 @@ export function useHomeController(): HomeControllerResult {
   }, []);
 
   const allFilteredContactsSelected = useMemo(() => {
-    if (filteredSortedContacts.length === 0) {
+    if (contactsItems.length === 0) {
       return false;
     }
     const selectedSet = new Set(selectedContactIds);
-    return filteredSortedContacts.every((contact) => selectedSet.has(contact.id));
-  }, [filteredSortedContacts, selectedContactIds]);
+    return contactsItems.every((contact) => selectedSet.has(contact.id));
+  }, [contactsItems, selectedContactIds]);
 
   const toggleSelectAllContacts = useCallback(() => {
     if (allFilteredContactsSelected) {
       setSelectedContactIds([]);
       return;
     }
-    setSelectedContactIds(filteredSortedContacts.map((contact) => contact.id));
-  }, [allFilteredContactsSelected, filteredSortedContacts]);
+    setSelectedContactIds(contactsItems.map((contact) => contact.id));
+  }, [allFilteredContactsSelected, contactsItems]);
 
   const exitSelectionMode = useCallback(() => {
     setIsSelectionMode(false);
@@ -677,11 +921,6 @@ export function useHomeController(): HomeControllerResult {
     );
   }, [deleteContacts, selectedContactIds, showToast]);
 
-  const visibleFollowUpItems = useMemo(
-    () => (followUpSegment === 'active' ? activeFollowUps : pastFollowUps),
-    [activeFollowUps, followUpSegment, pastFollowUps]
-  );
-
   const enterFollowUpSelectionMode = useCallback((noteId: string) => {
     setIsFollowUpSelectionMode(true);
     setSelectedFollowUpIds([noteId]);
@@ -696,20 +935,20 @@ export function useHomeController(): HomeControllerResult {
   }, []);
 
   const allVisibleFollowUpsSelected = useMemo(() => {
-    if (visibleFollowUpItems.length === 0) {
+    if (followUpItems.length === 0) {
       return false;
     }
     const selectedSet = new Set(selectedFollowUpIds);
-    return visibleFollowUpItems.every((item) => selectedSet.has(item.noteId));
-  }, [selectedFollowUpIds, visibleFollowUpItems]);
+    return followUpItems.every((item) => selectedSet.has(item.noteId));
+  }, [followUpItems, selectedFollowUpIds]);
 
   const toggleSelectAllFollowUps = useCallback(() => {
     if (allVisibleFollowUpsSelected) {
       setSelectedFollowUpIds([]);
       return;
     }
-    setSelectedFollowUpIds(visibleFollowUpItems.map((item) => item.noteId));
-  }, [allVisibleFollowUpsSelected, visibleFollowUpItems]);
+    setSelectedFollowUpIds(followUpItems.map((item) => item.noteId));
+  }, [allVisibleFollowUpsSelected, followUpItems]);
 
   const exitFollowUpSelectionMode = useCallback(() => {
     setIsFollowUpSelectionMode(false);
@@ -844,6 +1083,13 @@ export function useHomeController(): HomeControllerResult {
     [addContact, showToast]
   );
 
+  const scrollResetToken =
+    activeTab === 'recents'
+      ? recentsScrollToken
+      : activeTab === 'contacts'
+        ? contactsScrollToken
+        : followUpsScrollToken;
+
   return {
     userFullName: user.fullName,
     userAvatarUrl: user.avatarUrl,
@@ -856,8 +1102,8 @@ export function useHomeController(): HomeControllerResult {
     recentsRows,
     contactsRows,
     followUpRows,
-    activeFollowUpCount: activeFollowUps.length,
-    pastFollowUpCount: pastFollowUps.length,
+    activeFollowUpCount,
+    pastFollowUpCount,
     isSelectionMode,
     selectedContactIds,
     allFilteredContactsSelected,
@@ -868,15 +1114,19 @@ export function useHomeController(): HomeControllerResult {
     followUpDialogState,
     isSyncing,
     pendingSyncCount,
+    initialSyncMessage,
     isRefreshing,
     callerIdStatus,
     toastMessage,
+    scrollResetToken,
     setActiveTab,
     setFollowUpSegment,
     setSearchQuery,
     clearSearch,
     setActiveFilter,
     loadMoreRecents,
+    loadMoreContacts,
+    loadMoreFollowUps,
     handleRefresh,
     handleAllowCallerId,
     handleClearAllCallLogs,

@@ -173,7 +173,153 @@ async function assertUniqueActiveContactPhone(
   }
 }
 
+function normalizeSearchDigits(rawQuery: string): string {
+  const digits = rawQuery.replace(/\D/g, '');
+  if (digits.length > 10 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  return digits;
+}
+
+async function resolveLatestCallMapForContacts(
+  db: Awaited<ReturnType<typeof getDatabase>>,
+  userId: string,
+  contactIds: string[]
+): Promise<Map<string, { direction: string; called_at: string }>> {
+  const map = new Map<string, { direction: string; called_at: string }>();
+  if (contactIds.length === 0) {
+    return map;
+  }
+  const placeholders = contactIds.map(() => '?').join(', ');
+  const rows = await db.getAllAsync<{
+    contact_id: string;
+    direction: string;
+    called_at: string;
+  }>(
+    `SELECT contact_id, direction, called_at
+     FROM (
+       SELECT contact_id, direction, called_at,
+              ROW_NUMBER() OVER (PARTITION BY contact_id ORDER BY called_at DESC, id DESC) AS rn
+       FROM call_logs
+       WHERE user_id = ?
+         AND deleted_at IS NULL
+         AND direction != 'MANUAL'
+         AND contact_id IN (${placeholders})
+     )
+     WHERE rn = 1`,
+    userId,
+    ...contactIds
+  );
+
+  for (const row of rows) {
+    map.set(row.contact_id, {
+      direction: row.direction,
+      called_at: row.called_at,
+    });
+  }
+  return map;
+}
+
+export interface ContactPageCursor {
+  sortKey: string;
+  id: string;
+}
+
+export interface ContactsPageResult {
+  items: MyContact[];
+  nextCursor: ContactPageCursor | null;
+  hasMore: boolean;
+}
+
 export const contactRepo = {
+  async getContactsPage(params: {
+    userId: string;
+    searchQuery?: string;
+    cursor?: ContactPageCursor | null;
+    limit?: number;
+  }): Promise<ContactsPageResult> {
+    const db = await getDatabase();
+    const limit = params.limit ?? 50;
+    const cleanQuery = params.searchQuery?.trim() ?? '';
+    const searchLike = `%${cleanQuery.toLowerCase()}%`;
+    const phoneDigits = normalizeSearchDigits(cleanQuery);
+    const phoneLike = `%${phoneDigits}%`;
+
+    const whereParts: string[] = ['user_id = ?', 'deleted_at IS NULL'];
+    const sqlArgs: Array<string | number> = [params.userId];
+
+    if (cleanQuery.length > 0) {
+      if (phoneDigits.length >= 3) {
+        whereParts.push(
+          `(LOWER(name) LIKE ? OR LOWER(COALESCE(company_name, '')) LIKE ? OR LOWER(COALESCE(memory_tag, '')) LIKE ? OR LOWER(phone_raw) LIKE ? OR CAST(phone_int64 AS TEXT) LIKE ?)`
+        );
+        sqlArgs.push(searchLike, searchLike, searchLike, searchLike, phoneLike);
+      } else {
+        whereParts.push(
+          `(LOWER(name) LIKE ? OR LOWER(COALESCE(company_name, '')) LIKE ? OR LOWER(COALESCE(memory_tag, '')) LIKE ? OR LOWER(phone_raw) LIKE ?)`
+        );
+        sqlArgs.push(searchLike, searchLike, searchLike, searchLike);
+      }
+    }
+
+    if (params.cursor) {
+      whereParts.push(
+        `(LOWER(COALESCE(NULLIF(TRIM(name), ''), '~')), id) > (?, ?)`
+      );
+      sqlArgs.push(params.cursor.sortKey, params.cursor.id);
+    }
+
+    sqlArgs.push(limit + 1);
+
+    const rows = await db.getAllAsync<RawContactRow & { sort_key: string }>(
+      `SELECT *, LOWER(COALESCE(NULLIF(TRIM(name), ''), '~')) AS sort_key
+       FROM my_contacts
+       WHERE ${whereParts.join(' AND ')}
+       ORDER BY LOWER(COALESCE(NULLIF(TRIM(name), ''), '~')) ASC, id ASC
+       LIMIT ?`,
+      ...sqlArgs
+    );
+
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const latestCallMap = await resolveLatestCallMapForContacts(
+      db,
+      params.userId,
+      pageRows.map((row) => row.id)
+    );
+
+    const items = pageRows.map((row, index) =>
+      mapContactRow(row, index, latestCallMap.get(row.id) ?? null)
+    );
+    const lastRow = pageRows[pageRows.length - 1];
+
+    return {
+      items,
+      nextCursor:
+        hasMore && lastRow ? { sortKey: lastRow.sort_key, id: lastRow.id } : null,
+      hasMore,
+    };
+  },
+
+  async getContactById(
+    userId: string,
+    contactId: string
+  ): Promise<MyContact | null> {
+    const db = await getDatabase();
+    const row = await db.getFirstAsync<RawContactRow>(
+      `SELECT * FROM my_contacts
+       WHERE user_id = ? AND id = ? AND deleted_at IS NULL
+       LIMIT 1`,
+      userId,
+      contactId
+    );
+    if (!row) {
+      return null;
+    }
+    const latestCallMap = await resolveLatestCallMapForContacts(db, userId, [row.id]);
+    return mapContactRow(row, 0, latestCallMap.get(row.id) ?? null);
+  },
+
   async getActiveContacts(userId?: string): Promise<MyContact[]> {
     const db = await getDatabase();
     let scopedUserId = userId;
@@ -194,24 +340,11 @@ export const contactRepo = {
       scopedUserId
     );
 
-    const callRows = await db.getAllAsync<{
-      contact_id: string;
-      direction: string;
-      called_at: string;
-    }>(
-      `SELECT contact_id, direction, called_at
-       FROM call_logs
-       WHERE user_id = ? AND deleted_at IS NULL AND direction != 'MANUAL'
-       ORDER BY called_at DESC`,
-      scopedUserId
+    const latestCallMap = await resolveLatestCallMapForContacts(
+      db,
+      scopedUserId,
+      rows.map((r) => r.id)
     );
-
-    const latestCallMap = new Map<string, { direction: string; called_at: string }>();
-    for (const c of callRows) {
-      if (!latestCallMap.has(c.contact_id)) {
-        latestCallMap.set(c.contact_id, { direction: c.direction, called_at: c.called_at });
-      }
-    }
 
     return rows.map((row, index) => {
       const latestCall = latestCallMap.get(row.id) ?? null;

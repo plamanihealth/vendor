@@ -6,6 +6,7 @@ import * as contactController from './contact.controller';
 import {
   contactDeltaPullQuerySchema,
   contactIdParamSchema,
+  contactListQuerySchema,
   contactSyncPushBodySchema,
 } from './contact.schema';
 
@@ -13,8 +14,16 @@ export const contactRouter = Router();
 
 contactRouter.use(authMiddleware);
 
-contactRouter.get('/', contactController.listContacts);
-contactRouter.get('/deleted', contactController.listDeletedContacts);
+contactRouter.get(
+  '/',
+  validateMiddleware({ query: contactListQuerySchema }),
+  contactController.listContacts
+);
+contactRouter.get(
+  '/deleted',
+  validateMiddleware({ query: contactListQuerySchema }),
+  contactController.listDeletedContacts
+);
 
 contactRouter.post(
   '/sync',

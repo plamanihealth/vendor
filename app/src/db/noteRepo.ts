@@ -1,7 +1,7 @@
 import type * as SQLite from 'expo-sqlite';
 
 import type { ApiContactNoteDto } from '../api/client';
-import type { CallLogNote, FollowUpStatus } from '../models/CallLog';
+import type { CallLogNote, FollowUpItem, FollowUpStatus } from '../models/CallLog';
 import type { SyncStatus } from '../models/User';
 import { formatTimeLabelFromIso } from '../utils/formatters';
 import { generateUuid } from '../utils/uuid';
@@ -59,7 +59,304 @@ export interface ActiveNotesSnapshot {
   standaloneNotes: CallLogNote[];
 }
 
+export interface FollowUpCursor {
+  ts: string;
+  id: string;
+}
+
+export interface FollowUpsPageResult {
+  items: FollowUpItem[];
+  nextCursor: FollowUpCursor | null;
+  hasMore: boolean;
+}
+
+export interface ScheduledAlarmCandidate {
+  noteId: string;
+  contactName: string;
+  noteText: string;
+  followUpAt: string;
+}
+
+interface RawFollowUpJoinedRow extends RawActiveNoteRow {
+  m_name: string | null;
+  m_phone_raw: string | null;
+  m_memory_tag: string | null;
+  m_company_name: string | null;
+  m_location: string | null;
+  m_owner_name: string | null;
+  m_owner_company_name: string | null;
+  m_deleted_at: string | null;
+}
+
 export const noteRepo = {
+  async getBoundedActiveFollowUpCount(userId: string): Promise<number> {
+    const db = await getDatabase();
+    const row = await db.getFirstAsync<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt
+       FROM (
+         SELECT 1
+         FROM contact_notes n
+         LEFT JOIN my_contacts m ON m.id = n.contact_id
+         WHERE n.user_id = ?
+           AND n.deleted_at IS NULL
+           AND n.follow_up_status = 'PENDING'
+           AND n.follow_up_at IS NOT NULL
+           AND (n.contact_id IS NULL OR m.deleted_at IS NULL)
+         LIMIT 1000
+       )`,
+      userId
+    );
+    return row?.cnt ?? 0;
+  },
+
+  async getBoundedPastFollowUpCount(userId: string): Promise<number> {
+    const db = await getDatabase();
+    const row = await db.getFirstAsync<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt
+       FROM (
+         SELECT 1
+         FROM contact_notes n
+         LEFT JOIN my_contacts m ON m.id = n.contact_id
+         WHERE n.user_id = ?
+           AND n.deleted_at IS NULL
+           AND n.follow_up_status = 'DONE'
+           AND (n.contact_id IS NULL OR m.deleted_at IS NULL)
+         LIMIT 1000
+       )`,
+      userId
+    );
+    return row?.cnt ?? 0;
+  },
+
+  async getFollowUpsPage(params: {
+    userId: string;
+    segment: 'active' | 'past';
+    cursor?: FollowUpCursor | null;
+    limit?: number;
+  }): Promise<FollowUpsPageResult> {
+    const db = await getDatabase();
+    const limit = params.limit ?? 50;
+    const isActive = params.segment === 'active';
+
+    const whereParts: string[] = [
+      'n.user_id = ?',
+      'n.deleted_at IS NULL',
+      '(n.contact_id IS NULL OR m.deleted_at IS NULL)',
+    ];
+    const sqlArgs: Array<string | number> = [params.userId];
+
+    if (isActive) {
+      whereParts.push("n.follow_up_status = 'PENDING'");
+      whereParts.push('n.follow_up_at IS NOT NULL');
+      if (params.cursor) {
+        whereParts.push(`(n.follow_up_at, n.id) > (?, ?)`);
+        sqlArgs.push(params.cursor.ts, params.cursor.id);
+      }
+    } else {
+      whereParts.push("n.follow_up_status = 'DONE'");
+      if (params.cursor) {
+        whereParts.push(`(n.updated_at, n.id) < (?, ?)`);
+        sqlArgs.push(params.cursor.ts, params.cursor.id);
+      }
+    }
+
+    sqlArgs.push(limit + 1);
+
+    const rows = await db.getAllAsync<RawFollowUpJoinedRow>(
+      `SELECT
+         n.*,
+         m.name AS m_name,
+         m.phone_raw AS m_phone_raw,
+         m.memory_tag AS m_memory_tag,
+         m.company_name AS m_company_name,
+         m.location AS m_location,
+         m.owner_name AS m_owner_name,
+         m.owner_company_name AS m_owner_company_name,
+         m.deleted_at AS m_deleted_at
+       FROM contact_notes n
+       LEFT JOIN my_contacts m ON m.id = n.contact_id
+       WHERE ${whereParts.join(' AND ')}
+       ORDER BY ${isActive ? 'n.follow_up_at ASC, n.id ASC' : 'n.updated_at DESC, n.id DESC'}
+       LIMIT ?`,
+      ...sqlArgs
+    );
+
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+
+    const items: FollowUpItem[] = [];
+    for (const row of pageRows) {
+      const followUpAt = row.follow_up_at;
+      const status = normalizeFollowUpStatus(row.follow_up_status);
+      if (!followUpAt || (status !== 'PENDING' && status !== 'DONE')) {
+        continue;
+      }
+      const followUpAtMs = new Date(followUpAt).getTime();
+      if (Number.isNaN(followUpAtMs)) {
+        continue;
+      }
+      const isStandalone = !row.contact_id;
+      const resolvedName = row.m_owner_name?.trim() || row.m_name?.trim() || '';
+      const resolvedCompany =
+        row.m_owner_company_name?.trim() || row.m_company_name?.trim() || undefined;
+
+      items.push({
+        noteId: row.id,
+        contactId: isStandalone ? null : row.contact_id,
+        isStandalone,
+        contactName: isStandalone ? '' : resolvedName,
+        contactPhone: isStandalone ? '' : (row.m_phone_raw ?? ''),
+        memoryTag: row.m_memory_tag?.trim() || undefined,
+        company: resolvedCompany,
+        location: row.m_location?.trim() || undefined,
+        text: row.content,
+        followUpAt,
+        followUpAtMs,
+        followUpStatus: status,
+        notedAt: row.noted_at,
+        updatedAt: row.updated_at,
+      });
+    }
+
+    const lastRow = pageRows[pageRows.length - 1];
+    const nextCursor: FollowUpCursor | null =
+      hasMore && lastRow
+        ? {
+            ts: isActive ? (lastRow.follow_up_at ?? lastRow.updated_at) : lastRow.updated_at,
+            id: lastRow.id,
+          }
+        : null;
+
+    return {
+      items,
+      nextCursor,
+      hasMore,
+    };
+  },
+
+  async getActiveNoteIdsForContacts(contactIds: string[]): Promise<string[]> {
+    if (contactIds.length === 0) {
+      return [];
+    }
+    const db = await getDatabase();
+    const placeholders = contactIds.map(() => '?').join(', ');
+    const rows = await db.getAllAsync<{ id: string }>(
+      `SELECT id FROM contact_notes WHERE contact_id IN (${placeholders}) AND deleted_at IS NULL`,
+      ...contactIds
+    );
+    return rows.map((r) => r.id);
+  },
+
+  async getNoteMetaById(noteId: string): Promise<{
+    id: string;
+    contactId: string | null;
+    followUpAt: string | null;
+    followUpStatus: FollowUpStatus | null;
+  } | null> {
+    const db = await getDatabase();
+    const row = await db.getFirstAsync<{
+      id: string;
+      contact_id: string | null;
+      follow_up_at: string | null;
+      follow_up_status: string | null;
+    }>(
+      `SELECT id, contact_id, follow_up_at, follow_up_status
+       FROM contact_notes
+       WHERE id = ?
+       LIMIT 1`,
+      noteId
+    );
+    if (!row) {
+      return null;
+    }
+    return {
+      id: row.id,
+      contactId: row.contact_id,
+      followUpAt: row.follow_up_at,
+      followUpStatus: normalizeFollowUpStatus(row.follow_up_status),
+    };
+  },
+
+  async getPendingFutureAlarmsForContact(
+    contactId: string,
+    nowIso: string
+  ): Promise<ScheduledAlarmCandidate[]> {
+    const db = await getDatabase();
+    const rows = await db.getAllAsync<{
+      id: string;
+      content: string;
+      follow_up_at: string;
+      m_name: string | null;
+      m_owner_name: string | null;
+    }>(
+      `SELECT
+         n.id,
+         n.content,
+         n.follow_up_at,
+         m.name AS m_name,
+         m.owner_name AS m_owner_name
+       FROM contact_notes n
+       INNER JOIN my_contacts m ON m.id = n.contact_id
+       WHERE n.contact_id = ?
+         AND n.deleted_at IS NULL
+         AND m.deleted_at IS NULL
+         AND n.follow_up_status = 'PENDING'
+         AND n.follow_up_at IS NOT NULL
+         AND n.follow_up_at > ?`,
+      contactId,
+      nowIso
+    );
+
+    return rows.map((row) => ({
+      noteId: row.id,
+      contactName: row.m_owner_name?.trim() || row.m_name?.trim() || '',
+      noteText: row.content,
+      followUpAt: row.follow_up_at,
+    }));
+  },
+
+  async getPendingFutureAlarms(
+    userId: string,
+    nowIso: string,
+    limit: number = 100
+  ): Promise<ScheduledAlarmCandidate[]> {
+    const db = await getDatabase();
+    const rows = await db.getAllAsync<{
+      id: string;
+      content: string;
+      follow_up_at: string;
+      m_name: string | null;
+      m_owner_name: string | null;
+    }>(
+      `SELECT
+         n.id,
+         n.content,
+         n.follow_up_at,
+         m.name AS m_name,
+         m.owner_name AS m_owner_name
+       FROM contact_notes n
+       LEFT JOIN my_contacts m ON m.id = n.contact_id
+       WHERE n.user_id = ?
+         AND n.deleted_at IS NULL
+         AND n.follow_up_status = 'PENDING'
+         AND n.follow_up_at IS NOT NULL
+         AND n.follow_up_at > ?
+         AND (n.contact_id IS NULL OR m.deleted_at IS NULL)
+       ORDER BY n.follow_up_at ASC, n.id ASC
+       LIMIT ?`,
+      userId,
+      nowIso,
+      limit
+    );
+
+    return rows.map((row) => ({
+      noteId: row.id,
+      contactName: row.m_owner_name?.trim() || row.m_name?.trim() || '',
+      noteText: row.content,
+      followUpAt: row.follow_up_at,
+    }));
+  },
+
   async getActiveNotesSnapshot(userId?: string): Promise<ActiveNotesSnapshot> {
     const db = await getDatabase();
     let scopedUserId = userId;

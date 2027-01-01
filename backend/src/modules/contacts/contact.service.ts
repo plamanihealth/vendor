@@ -5,7 +5,7 @@ import {
   NotFoundError,
 } from '../../common/errors/AppError';
 import { prisma } from '../../lib/prisma';
-import { decodeCursor } from '../../utils/cursor.util';
+import { decodeCursor, decodeStringCursor, encodeStringCursor } from '../../utils/cursor.util';
 import {
   buildKeysetSlice,
   type SerializedMyContact,
@@ -15,6 +15,7 @@ import { normalizePhoneToE164 } from '../../utils/validators.util';
 import { contactRepository } from './contact.repository';
 import type {
   ContactDeltaPullQuery,
+  ContactListQuery,
   ContactSyncPushBody,
 } from './contact.schema';
 
@@ -188,9 +189,77 @@ export class ContactService {
     );
   }
 
+  async listActiveContactsPage(
+    userId: string,
+    query: ContactListQuery
+  ): Promise<{
+    contacts: SerializedMyContact[];
+    items: SerializedMyContact[];
+    nextCursor: string | null;
+    hasMore: boolean;
+    serverTimestamp: string;
+  }> {
+    const limit = query.limit ?? 50;
+    const cursor = query.cursor ? decodeStringCursor(query.cursor) : undefined;
+    const rows = await contactRepository.findActivePage({
+      userId,
+      cursor,
+      q: query.q,
+      limit,
+    });
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const ownersByPhone = await contactRepository.findPublicOwnersByPhoneInt64s(
+      pageRows.map((row) => row.phoneInt64)
+    );
+    const items = pageRows.map((row) =>
+      serializeMyContact(row, ownersByPhone.get(row.phoneInt64.toString()) ?? null)
+    );
+    const lastRow = pageRows[pageRows.length - 1];
+    return {
+      contacts: items,
+      items,
+      nextCursor: hasMore && lastRow ? encodeStringCursor(lastRow.sortKey, lastRow.id) : null,
+      hasMore,
+      serverTimestamp: new Date().toISOString(),
+    };
+  }
+
   async listDeletedContacts(userId: string): Promise<SerializedMyContact[]> {
     const rows = await contactRepository.findOwnedDeletedByUser(userId);
     return rows.map((row) => serializeMyContact(row, null));
+  }
+
+  async listDeletedContactsPage(
+    userId: string,
+    query: ContactListQuery
+  ): Promise<{
+    contacts: SerializedMyContact[];
+    items: SerializedMyContact[];
+    nextCursor: string | null;
+    hasMore: boolean;
+    serverTimestamp: string;
+  }> {
+    const limit = query.limit ?? 50;
+    const cursor = query.cursor ? decodeCursor(query.cursor) : undefined;
+    const rows = await contactRepository.findDeletedPage({
+      userId,
+      cursor,
+      limit,
+    });
+    const slice = buildKeysetSlice(
+      rows,
+      limit,
+      (row) => row.deletedAt ?? row.updatedAt,
+      (row) => serializeMyContact(row, null)
+    );
+    return {
+      contacts: slice.items,
+      items: slice.items,
+      nextCursor: slice.nextCursor,
+      hasMore: slice.hasMore,
+      serverTimestamp: slice.serverTimestamp,
+    };
   }
 
   async softDeleteContact(

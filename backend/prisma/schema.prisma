@@ -58,6 +58,8 @@ model MyContact {
   callLogs CallLog[]
   notes    ContactNote[]
 
+  // SQL-only partial functional index (applied directly via CREATE INDEX IF NOT EXISTS):
+  // "MyContact_userId_active_sortKey_id_idx" ON ("userId", LOWER(COALESCE(NULLIF(TRIM(name), ''), '~')) ASC, id ASC) WHERE "deletedAt" IS NULL
   @@index([userId, updatedAt, id])
   @@index([userId, phoneInt64])
 }
@@ -78,6 +80,10 @@ model CallLog {
   contact MyContact     @relation(fields: [contactId], references: [id], onDelete: Cascade)
   notes   ContactNote[]
 
+  // SQL-only partial indexes (applied directly via CREATE INDEX IF NOT EXISTS):
+  // "CallLog_userId_active_calledAt_id_idx" ON ("userId", "calledAt" DESC, id DESC) WHERE "deletedAt" IS NULL
+  // "CallLog_userId_contactId_active_calledAt_id_idx" ON ("userId", "contactId", "calledAt" DESC, id DESC) WHERE "deletedAt" IS NULL
+  // "CallLog_userId_missed_calledAt_id_idx" ON ("userId", "calledAt" DESC, id DESC) WHERE "deletedAt" IS NULL AND direction = 'MISSED'
   @@unique([userId, osCallKey])
   @@index([userId, calledAt(sort: Desc), id])
   @@index([contactId, calledAt(sort: Desc), id])
@@ -101,6 +107,9 @@ model ContactNote {
   contact MyContact? @relation(fields: [contactId], references: [id], onDelete: Cascade)
   callLog CallLog?   @relation(fields: [callLogId], references: [id], onDelete: SetNull)
 
+  // SQL-only partial indexes (applied directly via CREATE INDEX IF NOT EXISTS):
+  // "ContactNote_userId_followup_active_idx" ON ("userId", "followUpAt" ASC, id ASC) WHERE "deletedAt" IS NULL AND "followUpStatus" = 'PENDING' AND "followUpAt" IS NOT NULL
+  // "ContactNote_userId_followup_past_idx" ON ("userId", "updatedAt" DESC, id DESC) WHERE "deletedAt" IS NULL AND "followUpStatus" = 'DONE'
   @@index([userId, updatedAt, id])
   @@index([callLogId, notedAt])
   @@index([contactId, notedAt])

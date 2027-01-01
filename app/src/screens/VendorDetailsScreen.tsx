@@ -2,6 +2,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -37,6 +38,9 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
     rawVendor,
     historyFilter,
     groupedLogs,
+    hasMoreLogs,
+    isLoadingOlderLogs,
+    loadOlderLogs,
     isEditVendorVisible,
     isClearDialogVisible,
     noteDialogState,
@@ -325,6 +329,26 @@ export const VendorDetailsScreen: React.FC<Props> = ({ navigation, route }) => {
                 </View>
               ))
             )}
+
+            {hasMoreLogs ? (
+              <View style={styles.loadOlderWrap}>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isLoadingOlderLogs}
+                  onPress={loadOlderLogs}
+                  style={({ pressed }) => [
+                    styles.loadOlderBtn,
+                    pressed && styles.loadOlderBtnPressed,
+                  ]}
+                >
+                  {isLoadingOlderLogs ? (
+                    <ActivityIndicator size="small" color={theme.colors.actionBlue} />
+                  ) : (
+                    <Text style={styles.loadOlderText}>Load older</Text>
+                  )}
+                </Pressable>
+              </View>
+            ) : null}
           </View>
         </ScrollView>
 
@@ -536,6 +560,29 @@ const styles = StyleSheet.create({
   },
   timelineGroup: {
     gap: 2,
+  },
+  loadOlderWrap: {
+    alignItems: 'center',
+    paddingTop: theme.spacing.spaceSm,
+  },
+  loadOlderBtn: {
+    minWidth: 140,
+    height: 40,
+    paddingHorizontal: theme.spacing.spaceMd,
+    borderRadius: theme.radii.full,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surfaceSubtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  loadOlderBtnPressed: {
+    opacity: 0.78,
+  },
+  loadOlderText: {
+    ...theme.typography.labelMd,
+    color: theme.colors.actionBlue,
+    fontWeight: '600',
   },
   emptyHistoryText: {
     ...theme.typography.bodyMd,

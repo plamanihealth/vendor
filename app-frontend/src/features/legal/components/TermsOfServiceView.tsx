@@ -17,7 +17,7 @@ const TERMS_TOC: ReadonlyArray<LegalTocItem> = [
 ];
 
 const RESPONSIBILITY_ITEMS: ReadonlyArray<string> = [
-  'Ensuring phone numbers, business contact data, call logs, and follow-up notes you store or sync comply with applicable privacy, telecom, and data-protection laws.',
+  'Ensuring phone numbers, business contact data, private tags, in-app business call history, follow-up notes, and reminders you store or sync comply with applicable privacy, telecom, and data-protection laws.',
   'Obtaining any notices or consents required from your contacts before storing or sharing their business details.',
   'Safeguarding your Google account credentials and the Android device on which Plamani Vendor is installed.',
 ];

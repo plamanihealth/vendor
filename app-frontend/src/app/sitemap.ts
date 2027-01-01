@@ -4,11 +4,10 @@ import { buildCanonicalUrl, ROUTES } from '@/config/routes';
 export const dynamic = 'force-static';
 
 /**
- * Public sitemap containing marketing and legal routes only.
- * `/order/` is intentionally excluded.
+ * Public sitemap containing marketing and legal routes.
  */
 export default function sitemap(): MetadataRoute.Sitemap {
-  const lastModified = new Date('2026-12-27');
+  const lastModified = new Date('2027-01-01');
 
   return [
     {

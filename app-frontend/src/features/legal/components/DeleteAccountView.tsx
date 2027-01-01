@@ -17,10 +17,11 @@ const DELETE_ACCOUNT_TOC: ReadonlyArray<LegalTocItem> = [
 
 const DELETED_DATA_ITEMS: ReadonlyArray<string> = [
   'Google Sign-In profile link (name, email address, profile photo URL, and Google account ID)',
-  'Optional public business profile fields, if added (business phone number, company name, and services)',
-  'Your private synced vendor directory entries',
-  'Synced vendor call log records',
-  'Synced vendor call notes and memory tags',
+  'Optional profile fields you entered (company name and phone number)',
+  'Your private synced business contact directory entries',
+  'Synced in-app business call history records',
+  'Synced call notes and private tags',
+  'Follow-up reminders and scheduled status',
 ];
 
 const DELETION_SUBJECT = 'Plamani Vendor Account Deletion Request';
@@ -124,9 +125,9 @@ export function DeleteAccountView() {
           4. Clearing Local Device Data Anytime
         </h2>
         <p className="text-[14px] lg:text-[14.5px] leading-[1.65] text-ink-secondary text-pretty">
-          {siteConfig.productName} keeps an offline-first local copy of your vendor directory, call
-          logs, and notes on your Android device. You can erase all local app data immediately at any
-          time by:
+          {siteConfig.productName} keeps an offline-first local copy of your business contacts,
+          in-app business call history, notes, private tags, and follow-up reminders on your Android
+          device. You can erase all local app data immediately at any time by:
         </p>
         <ol className="flex flex-col gap-3">
           <li className="flex items-start gap-3">

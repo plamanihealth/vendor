@@ -13,28 +13,27 @@ export const siteConfig = {
   locale: 'en_IN',
   themeColor: '#0B65D1',
   backgroundColor: '#FFFFFF',
-  tagline: 'Know who is calling. Keep every order clear.',
+  tagline: 'Know who is calling. Never miss a follow-up.',
   description:
-    'A dedicated B2B vendor directory with live Caller ID on Android — plus one clean shareable link to track orders, jobs, and updates with any vendor.',
+    'A dedicated B2B contact directory with live Caller ID on Android — keep business calls, quick notes, and follow-up reminders organized in one place.',
+  downloadMode: env.downloadMode,
   playStoreUrl: env.playStoreUrl,
+  apkUrl: env.apkUrl,
   copyrightYear: 2026,
 
   // Legal & Google Play listing metadata
-  // TODO: Replace with registered legal entity / developer name before publishing.
+  // TODO: Confirm developerName matches Play Console listing name.
   developerName: 'Plamani',
-  // TODO: Confirm production Android applicationId in build.gradle / Play Console.
-  packageId: 'com.plamani.vendor',
+  packageId: 'com.plamani.app',
   // TODO: Confirm active monitored support mailbox before launch.
   supportEmail: env.supportEmail,
-  // TODO: Confirm production API hostname before launch.
   apiHost: env.apiHost,
-  // TODO: Update effective date when legal policies are finalized and published.
-  policyLastUpdated: 'December 27, 2026',
+  policyLastUpdated: 'January 1, 2027',
 
   // Social share & icon assets in /public
-  // TODO: Replace /og-image.png with final designed brand artwork before launch if desired.
-  ogImagePath: '/og-image.png',
-  ogImageWidth: 1200,
-  ogImageHeight: 630,
-  ogImageAlt: 'Plamani Vendor — B2B vendor directory, live Caller ID, and Order Room preview',
+  // TODO: Replace /assets/plamani_cover.jpg with a dedicated 1200x630 Plamani Vendor OG image.
+  ogImagePath: '/assets/plamani_cover.jpg',
+  ogImageWidth: 1472,
+  ogImageHeight: 704,
+  ogImageAlt: 'Plamani Vendor — Live Caller ID, B2B contacts, call notes, and follow-up reminders',
 } as const;

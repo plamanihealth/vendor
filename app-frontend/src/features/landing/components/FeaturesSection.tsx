@@ -1,21 +1,19 @@
-import { Fragment } from 'react';
 import {
+  BellRing,
   BookOpen,
+  CalendarClock,
   FilePenLine,
-  Package,
   Phone,
   PhoneCall,
   StickyNote,
 } from 'lucide-react';
-import { StatusBadge } from '@/components/ui/StatusBadge';
-import { cn } from '@/utils/cn';
-import { DIRECTORY_CATEGORIES, ORDER_PROGRESS_STEPS } from '../constants';
+import { DIRECTORY_CATEGORIES } from '../constants';
 
 export function FeaturesSection() {
   return (
     <section
       id="features"
-      className="bg-surface border-b border-outline py-14 lg:py-18 scroll-mt-[60px]"
+      className="bg-surface border-b border-outline py-14 lg:py-16 scroll-mt-[60px]"
     >
       <div className="max-w-6xl mx-auto px-5 sm:px-8">
         <div className="max-w-xl mb-9">
@@ -23,7 +21,7 @@ export function FeaturesSection() {
             Built for every vendor you work with
           </h2>
           <p className="text-[14px] lg:text-[14.5px] leading-[1.65] text-ink-secondary text-pretty">
-            Replace mixed personal contacts and cluttered chats — across suppliers, contractors, distributors, and service teams.
+            Replace mixed personal contacts and forgotten callbacks — across suppliers, buyers, transporters, contractors, and distributors.
           </p>
         </div>
 
@@ -38,7 +36,7 @@ export function FeaturesSection() {
                 Live Business Caller ID
               </h3>
               <p className="text-[14px] leading-[1.6] text-ink-secondary text-pretty">
-                See the vendor&apos;s name, company, category, and last note right on screen when a call arrives.
+                See the contact&apos;s name, memory tag, and latest note right on screen when a saved business call arrives.
               </p>
             </div>
             <div className="rounded-lg bg-surface-inset border border-outline px-3.5 py-2 flex items-center justify-between gap-3">
@@ -61,10 +59,10 @@ export function FeaturesSection() {
                 <BookOpen className="w-[18px] h-[18px]" aria-hidden="true" />
               </div>
               <h3 className="font-title text-[16px] leading-[24px] tracking-[-0.015em] font-semibold text-ink pt-0.5">
-                Separate Vendor Directory
+                Separate B2B Directory
               </h3>
               <p className="text-[14px] leading-[1.6] text-ink-secondary text-pretty">
-                Keep business contacts organized by company and work category, outside your personal phonebook.
+                Keep business contacts organized with private memory tags, completely outside your personal phonebook.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -86,16 +84,16 @@ export function FeaturesSection() {
                 <FilePenLine className="w-[18px] h-[18px]" aria-hidden="true" />
               </div>
               <h3 className="font-title text-[16px] leading-[24px] tracking-[-0.015em] font-semibold text-ink pt-0.5">
-                Call History &amp; Follow-Up Notes
+                Call History &amp; Notes
               </h3>
               <p className="text-[14px] leading-[1.6] text-ink-secondary text-pretty">
-                Log call outcomes and keep quotes, deadlines, and promises tied to every vendor timeline.
+                Track recent and missed business calls, and attach quotes, updates, and quick notes to every contact timeline.
               </p>
             </div>
             <div className="rounded-lg bg-surface-inset border border-outline px-3.5 py-2 flex items-center gap-2">
               <StickyNote className="w-3.5 h-3.5 text-ink-muted shrink-0" aria-hidden="true" />
               <span className="text-[13px] leading-[18px] text-ink-secondary">
-                Yesterday · Confirm quote &amp; delivery schedule
+                Yesterday · Confirm quote &amp; callback time
               </span>
             </div>
           </article>
@@ -104,43 +102,26 @@ export function FeaturesSection() {
           <article className="h-full rounded-xl bg-surface border border-outline p-6 shadow-[var(--shadow-card)] flex flex-col justify-between gap-5">
             <div className="flex flex-col items-start gap-2.5">
               <div className="w-9 h-9 rounded-lg bg-accent-tint text-accent flex items-center justify-center">
-                <Package className="w-[18px] h-[18px]" aria-hidden="true" />
+                <BellRing className="w-[18px] h-[18px]" aria-hidden="true" />
               </div>
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                <h3 className="font-title text-[16px] leading-[24px] tracking-[-0.015em] font-semibold text-ink">
-                  Simple Order Room
-                </h3>
-                <StatusBadge tone="accent">Preview</StatusBadge>
-              </div>
+              <h3 className="font-title text-[16px] leading-[24px] tracking-[-0.015em] font-semibold text-ink pt-0.5">
+                Follow-Up Reminders
+              </h3>
               <p className="text-[14px] leading-[1.6] text-ink-secondary text-pretty">
-                Share one clean link for order status, job progress, proof files, and messages — no extra app needed.
+                Add dated reminders straight from any note, spot overdue callbacks at a glance, and mark them done in one tap.
               </p>
             </div>
-            <div className="rounded-lg bg-surface-inset border border-outline px-3 py-2.5 flex items-center justify-between gap-2">
-              {ORDER_PROGRESS_STEPS.map((step, index) => (
-                <Fragment key={step.label}>
-                  {index > 0 && (
-                    <span className="flex-1 h-px bg-outline-strong" aria-hidden="true" />
-                  )}
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'w-1.5 h-1.5 rounded-full shrink-0',
-                        step.isCurrent ? 'bg-accent' : 'bg-success'
-                      )}
-                    />
-                    <span
-                      className={cn(
-                        'text-[12px] leading-[16px] font-medium',
-                        step.isCurrent ? 'text-accent' : 'text-ink'
-                      )}
-                    >
-                      {step.label}
-                    </span>
-                  </div>
-                </Fragment>
-              ))}
+            <div className="rounded-lg bg-surface-inset border border-outline px-3.5 py-2 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <CalendarClock className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
+                <span className="text-[13px] leading-[18px] font-medium text-ink truncate">
+                  Today, 6:30 PM · Follow up with Rahul
+                </span>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-[12px] leading-[16px] font-medium text-accent shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" aria-hidden="true" />
+                Due today
+              </span>
             </div>
           </article>
         </div>

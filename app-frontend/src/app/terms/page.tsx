@@ -5,7 +5,7 @@ import { buildLegalPageJsonLd, buildPageMetadata } from '@/config/seo.config';
 import { siteConfig } from '@/config/site.config';
 import { TermsOfServiceView } from '@/features/legal/components/TermsOfServiceView';
 
-const PAGE_DESCRIPTION = `Terms governing use of the ${siteConfig.productName} Android app and ${siteConfig.domain} B2B vendor directory and Order Room services.`;
+const PAGE_DESCRIPTION = `Terms governing use of the ${siteConfig.productName} Android app and ${siteConfig.domain} B2B contact directory, Caller ID, call notes, and follow-up reminder services.`;
 
 export const metadata: Metadata = buildPageMetadata({
   title: 'Terms of Service',

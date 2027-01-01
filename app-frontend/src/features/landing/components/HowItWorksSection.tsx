@@ -4,7 +4,7 @@ export function HowItWorksSection() {
   return (
     <section
       id="how-it-works"
-      className="bg-surface-tint border-b border-outline py-14 lg:py-18 scroll-mt-[60px]"
+      className="bg-surface-tint border-b border-outline py-14 lg:py-16 scroll-mt-[60px]"
     >
       <div className="max-w-6xl mx-auto px-5 sm:px-8">
         <div className="text-center mb-10">

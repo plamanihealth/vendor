@@ -99,7 +99,11 @@ export function buildHomeJsonLd(): Record<string, unknown> {
         applicationCategory: 'BusinessApplication',
         description: siteConfig.description,
         url: homeUrl,
-        downloadUrl: siteConfig.playStoreUrl,
+        ...(siteConfig.downloadMode === 'play_store'
+          ? { downloadUrl: siteConfig.playStoreUrl }
+          : siteConfig.downloadMode === 'apk' && siteConfig.apkUrl
+            ? { downloadUrl: siteConfig.apkUrl }
+            : {}),
         identifier: siteConfig.packageId,
         publisher: {
           '@id': orgId,

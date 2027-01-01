@@ -12,28 +12,18 @@
 
   /* Ink / Text */
   --color-ink: #0f172a;
-  --color-msg-ink: #111827;
   --color-ink-body: #334155;
   --color-ink-secondary: #475569;
   --color-ink-muted: #64748b;
-  --color-ink-timestamp: #94a3b8;
 
   /* Surfaces */
   --color-surface: #ffffff;
   --color-surface-header: rgba(255, 255, 255, 0.85);
   --color-surface-tint: #f8fafc;
-  --color-surface-porcelain: #f8fafc;
-  --color-surface-header-blue: #f0f5fb;
-  --color-active-row: #f0f5fb;
-  --color-active-chip-bg: #ebf3fe;
-  --color-outgoing-bg: #e8f1fc;
-  --color-outgoing-border: #cfe1fa;
   --color-surface-inset: #f8fafc;
   --color-banner-start: #eff5fd;
   --color-banner-end: #f8fafc;
   --color-banner-border: #d6e4f5;
-  --color-pill-track: #f1f5f9;
-  --color-chat-bg: #f3f6fa;
 
   /* Borders / Outlines */
   --color-outline: #e2e8f0;
@@ -41,9 +31,6 @@
 
   /* Status */
   --color-success: #059669;
-  --color-success-container: #ecfdf5;
-  --color-on-success-container: #047857;
-  --color-success-border: #a7f3d0;
 
   /* Device Mockup */
   --color-device-bezel: #1e293b;
@@ -52,13 +39,8 @@
   /* Decorative & Subtle Patterns */
   --color-grid-line: rgba(15, 23, 42, 0.03);
   --color-hero-glow: #eaf2ff;
-  --color-chat-dot: rgba(15, 23, 42, 0.035);
 
-  /* Google Brand Mark Colors (official inline SVGs only) */
-  --color-google-blue: #4285f4;
-  --color-google-green: #34a853;
-  --color-google-yellow: #fbbc05;
-  --color-google-red: #ea4335;
+  /* Google Play Brand Mark Colors (official inline SVG only) */
   --color-play-blue: #38bdf8;
   --color-play-yellow: #fbbf24;
   --color-play-red: #f87171;
@@ -73,8 +55,8 @@
   --font-title: var(--font-plus-jakarta-sans), var(--font-inter), system-ui, -apple-system, sans-serif;
 
   /* Radii */
-  --radius-phone: 36px;
-  --radius-phone-inner: 32px;
+  --radius-phone: 32px;
+  --radius-phone-inner: 25px;
 
   /* Shadows */
   --shadow-phone: 0 24px 48px -18px rgba(15, 23, 42, 0.16), 0 6px 18px -8px rgba(11, 101, 209, 0.09);
@@ -142,20 +124,14 @@ body {
   -webkit-mask-image: radial-gradient(ellipse 78% 72% at 50% 42%, #000 32%, transparent 100%);
 }
 
-/* Faint radial glow behind hero phone mockup */
+/* Soft radial highlight behind hero phone mockup */
 .hero-phone-glow {
   background: radial-gradient(
-    circle at center,
+    ellipse 64% 58% at 50% 48%,
     var(--color-hero-glow) 0%,
-    rgba(248, 250, 252, 0) 68%
+    rgba(234, 242, 255, 0.48) 38%,
+    rgba(248, 250, 252, 0) 74%
   );
-}
-
-/* Calm ultra-subtle dot texture for Order Room chat canvas */
-.chat-dot-bg {
-  background-color: var(--color-chat-bg);
-  background-image: radial-gradient(var(--color-chat-dot) 1px, transparent 1px);
-  background-size: 18px 18px;
 }
 
 /* Respect user motion preferences */

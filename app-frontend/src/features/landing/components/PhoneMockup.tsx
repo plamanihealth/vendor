@@ -1,154 +1,215 @@
-import {
-  BatteryFull,
-  Package,
-  Phone,
-  PhoneCall,
-  Search,
-  Signal,
-  Users,
-} from 'lucide-react';
-import { cn } from '@/utils/cn';
-import { MOCK_RECENT_VENDORS } from '../constants';
+'use client';
 
-const AVATAR_TONES = {
-  tint: 'bg-accent-tint text-accent',
-  success: 'bg-success-container text-on-success-container',
-  soft: 'bg-accent-soft text-accent',
-} as const;
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Image from 'next/image';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { cn } from '@/utils/cn';
+import {
+  APP_SCREENSHOTS,
+  CAROUSEL_AUTO_ADVANCE_MS,
+  CAROUSEL_SWIPE_THRESHOLD_PX,
+} from '../constants';
+
+const SLIDE_COUNT = APP_SCREENSHOTS.length;
 
 export function PhoneMockup() {
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+  const pointerStartXRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const syncPreference = () => setPrefersReducedMotion(mediaQuery.matches);
+    syncPreference();
+    mediaQuery.addEventListener('change', syncPreference);
+    return () => mediaQuery.removeEventListener('change', syncPreference);
+  }, []);
+
+  const goToIndex = useCallback((nextIndex: number) => {
+    setActiveIndex((nextIndex + SLIDE_COUNT) % SLIDE_COUNT);
+  }, []);
+
+  const goPrev = useCallback(() => {
+    setActiveIndex((prev) => (prev - 1 + SLIDE_COUNT) % SLIDE_COUNT);
+  }, []);
+
+  const goNext = useCallback(() => {
+    setActiveIndex((prev) => (prev + 1) % SLIDE_COUNT);
+  }, []);
+
+  useEffect(() => {
+    if (isPaused || prefersReducedMotion || SLIDE_COUNT <= 1) return;
+
+    const timer = window.setInterval(goNext, CAROUSEL_AUTO_ADVANCE_MS);
+    return () => window.clearInterval(timer);
+  }, [isPaused, prefersReducedMotion, activeIndex, goNext]);
+
+  function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    pointerStartXRef.current = event.clientX;
+    setIsPaused(true);
+  }
+
+  function handlePointerUp(event: React.PointerEvent<HTMLDivElement>) {
+    const startX = pointerStartXRef.current;
+    pointerStartXRef.current = null;
+    setIsPaused(false);
+
+    if (startX === null) return;
+    const deltaX = event.clientX - startX;
+    if (Math.abs(deltaX) < CAROUSEL_SWIPE_THRESHOLD_PX) return;
+
+    if (deltaX < 0) {
+      goNext();
+    } else {
+      goPrev();
+    }
+  }
+
+  function handlePointerCancel() {
+    pointerStartXRef.current = null;
+    setIsPaused(false);
+  }
+
+  function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      goPrev();
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      goNext();
+    }
+  }
+
   return (
-    <div className="relative flex items-center justify-center">
+    <div
+      className="relative flex flex-col items-center justify-center gap-2"
+      role="region"
+      aria-roledescription="carousel"
+      aria-label="Plamani Android app screenshots"
+      onMouseEnter={() => setIsPaused(true)}
+      onMouseLeave={() => setIsPaused(false)}
+      onFocusCapture={() => setIsPaused(true)}
+      onBlurCapture={() => setIsPaused(false)}
+      onKeyDown={handleKeyDown}
+    >
+      {/* Soft radial highlight behind the phone frame */}
       <div
-        className="hero-phone-glow absolute -inset-12 pointer-events-none"
+        className="hero-phone-glow absolute -inset-x-20 -inset-y-10 pointer-events-none"
         aria-hidden="true"
       />
 
-      <div
-        aria-label="Preview of the Plamani Android app showing a live incoming vendor call"
-        role="img"
-        className="relative z-10 w-[268px] sm:w-[276px] rounded-[var(--radius-phone)] bg-titanium-bezel p-[3px] shadow-[var(--shadow-phone)]"
-      >
-        <div className="rounded-[var(--radius-phone-inner)] bg-surface-tint border-[2.5px] border-device-bezel overflow-hidden flex flex-col">
-          {/* Status bar */}
-          <div className="relative bg-surface px-4 pt-2 pb-1 flex items-center justify-between">
-            <span className="text-[11px] leading-[14px] font-semibold tracking-[0.02em] text-ink tabular-nums">
-              9:41
-            </span>
+      {/* Realistic phone chassis: compact on mobile, crisper/larger on desktop */}
+      <div className="relative z-10 w-[232px] sm:w-[244px] lg:w-[252px] xl:w-[264px]">
+        {/* Side hardware buttons */}
+        <span
+          aria-hidden="true"
+          className="absolute -left-[2.5px] top-[84px] w-[3px] h-7 rounded-l-sm bg-titanium-bezel"
+        />
+        <span
+          aria-hidden="true"
+          className="absolute -left-[2.5px] top-[120px] w-[3px] h-7 rounded-l-sm bg-titanium-bezel"
+        />
+        <span
+          aria-hidden="true"
+          className="absolute -right-[2.5px] top-[104px] w-[3px] h-11 rounded-r-sm bg-titanium-bezel"
+        />
+
+        {/* Metallic outer edge + slim dark bezel */}
+        <div className="rounded-[var(--radius-phone)] bg-titanium-bezel p-[2px] shadow-[var(--shadow-phone)]">
+          <div className="rounded-[calc(var(--radius-phone)-2px)] bg-device-bezel px-[5px] pt-[6px] pb-[5px] flex flex-col items-center gap-[4px]">
+            {/* Slim top earpiece slot */}
             <span
-              className="w-2 h-2 rounded-full bg-device-bezel absolute left-1/2 -translate-x-1/2 top-2.5"
               aria-hidden="true"
+              className="w-9 h-[2.5px] rounded-full bg-ink-body/70"
             />
-            <div className="flex items-center gap-1 text-ink-secondary" aria-hidden="true">
-              <Signal className="w-3 h-3" strokeWidth={2} />
-              <BatteryFull className="w-3.5 h-3.5" strokeWidth={2} />
-            </div>
-          </div>
 
-          {/* App header */}
-          <div className="bg-surface px-3.5 pt-1 pb-2.5 border-b border-outline flex items-center justify-between">
-            <span className="font-headline text-[15px] leading-[20px] font-semibold tracking-[-0.015em] text-ink">
-              Plamani
-            </span>
-            <div className="flex items-center gap-1.5">
-              <span className="w-6 h-6 rounded-full bg-surface-inset border border-outline flex items-center justify-center text-ink-secondary">
-                <Search className="w-3 h-3" aria-hidden="true" />
-              </span>
-              <span className="px-2 py-0.5 rounded-full bg-accent-tint border border-accent-border text-accent text-[11px] leading-[14px] font-medium">
-                All
-              </span>
-            </div>
-          </div>
-
-          {/* Body */}
-          <div className="p-3 flex flex-col gap-2.5">
-            {/* Incoming call card */}
-            <div className="rounded-xl bg-surface border border-outline shadow-[var(--shadow-floating-card)] p-3 flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-success shrink-0" aria-hidden="true" />
-                  <span className="text-[10px] leading-[13px] font-semibold tracking-[0.04em] text-on-success-container uppercase">
-                    Live Call
-                  </span>
-                </div>
-                <PhoneCall className="w-3 h-3 text-accent" aria-hidden="true" />
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span className="w-8 h-8 rounded-full bg-accent-soft text-accent flex items-center justify-center shrink-0 text-[11px] font-semibold">
-                  RK
-                </span>
-                <div className="min-w-0">
-                  <p className="text-[13px] leading-[17px] font-semibold text-ink truncate">
-                    Rahul Kumar
-                  </p>
-                  <p className="text-[11.5px] leading-[15px] text-ink-secondary truncate">
-                    Apex Enterprises
-                  </p>
-                </div>
-              </div>
-
-              <div className="rounded-lg bg-surface-inset border border-outline px-2.5 py-1.5">
-                <p className="text-[11px] leading-[15px] text-ink-body">
-                  Quote #1042 approved — confirm delivery
-                </p>
-              </div>
-            </div>
-
-            {/* Recent vendors */}
-            <div className="flex flex-col gap-1.5">
-              <span className="px-0.5 text-[10px] leading-[14px] font-semibold tracking-[0.04em] text-ink-secondary uppercase">
-                Recent Vendors
-              </span>
-
-              {MOCK_RECENT_VENDORS.map((vendor) => (
-                <div
-                  key={vendor.name}
-                  className="rounded-lg bg-surface border border-outline px-2.5 py-2 flex items-center gap-2"
-                >
-                  <span
-                    className={cn(
-                      'w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-[10px] font-semibold',
-                      AVATAR_TONES[vendor.tone]
-                    )}
+            {/* Fixed-aspect screen container to prevent layout shift */}
+            <div
+              className="relative w-full aspect-[1080/2412] rounded-[var(--radius-phone-inner)] bg-surface overflow-hidden select-none touch-pan-y cursor-grab active:cursor-grabbing"
+              onPointerDown={handlePointerDown}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerCancel}
+              onTouchStart={() => setIsPaused(true)}
+              onTouchEnd={() => setIsPaused(false)}
+              onTouchCancel={() => setIsPaused(false)}
+            >
+              <div
+                className="flex w-full h-full transition-transform duration-500 ease-out will-change-transform"
+                style={{ transform: `translate3d(-${activeIndex * 100}%, 0, 0)` }}
+              >
+                {APP_SCREENSHOTS.map((shot, index) => (
+                  <div
+                    key={shot.src}
+                    className="relative w-full h-full shrink-0"
+                    aria-hidden={index !== activeIndex}
                   >
-                    {vendor.initials}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[12px] leading-[16px] font-medium text-ink truncate">
-                      {vendor.name}
-                    </p>
-                    <p className="text-[11px] leading-[14px] text-ink-muted truncate">
-                      {vendor.category}
-                    </p>
+                    <Image
+                      src={shot.src}
+                      alt={shot.alt}
+                      fill
+                      sizes="(max-width: 640px) 232px, (max-width: 1024px) 244px, (max-width: 1280px) 252px, 264px"
+                      priority={index === 0}
+                      loading="eager"
+                      draggable={false}
+                      className="object-cover object-top pointer-events-none"
+                    />
                   </div>
-                  <div className="flex flex-col items-end gap-0.5 shrink-0">
-                    <span className="text-[10px] leading-[12px] text-ink-muted tabular-nums">
-                      {vendor.timeAgo}
-                    </span>
-                    <Phone className="w-3 h-3 text-accent" aria-hidden="true" />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Bottom tab bar */}
-          <div className="bg-surface border-t border-outline px-5 py-2 flex items-center justify-between">
-            <div className="flex flex-col items-center gap-0.5 text-accent">
-              <Users className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="text-[10px] leading-[13px] font-semibold">Vendors</span>
-            </div>
-            <div className="flex flex-col items-center gap-0.5 text-ink-muted">
-              <Phone className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="text-[10px] leading-[13px] font-medium">Calls</span>
-            </div>
-            <div className="flex flex-col items-center gap-0.5 text-ink-muted">
-              <Package className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="text-[10px] leading-[13px] font-medium">Orders</span>
+                ))}
+              </div>
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Fixed-height 1-line caption synced to the active slide */}
+      <p
+        aria-live="polite"
+        className="relative z-10 h-5 max-w-[264px] text-[12px] leading-5 font-medium text-ink-secondary text-center truncate"
+      >
+        {APP_SCREENSHOTS[activeIndex].label}
+      </p>
+
+      {/* Minimal carousel controls & dot indicators */}
+      <div className="relative z-10 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={goPrev}
+          aria-label="Previous screenshot"
+          className="w-6 h-6 rounded-full border border-outline bg-surface text-ink-secondary hover:text-ink hover:bg-surface-inset flex items-center justify-center transition-colors cursor-pointer"
+        >
+          <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+
+        <div className="flex items-center gap-1.5 px-1" aria-label="Choose screenshot">
+          {APP_SCREENSHOTS.map((shot, index) => {
+            const isActive = index === activeIndex;
+            return (
+              <button
+                key={shot.src}
+                type="button"
+                onClick={() => goToIndex(index)}
+                aria-label={`Show screenshot ${index + 1}: ${shot.label}`}
+                aria-current={isActive ? 'true' : undefined}
+                className={cn(
+                  'h-1.5 rounded-full transition-all duration-300 cursor-pointer',
+                  isActive
+                    ? 'w-5 bg-accent'
+                    : 'w-1.5 bg-outline-strong hover:bg-ink-muted'
+                )}
+              />
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={goNext}
+          aria-label="Next screenshot"
+          className="w-6 h-6 rounded-full border border-outline bg-surface text-ink-secondary hover:text-ink hover:bg-surface-inset flex items-center justify-center transition-colors cursor-pointer"
+        >
+          <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
       </div>
     </div>
   );
